@@ -38,5 +38,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+chromiumoxide = "0.9"
 sqlx.workspace = true
 tokio-tungstenite.workspace = true
