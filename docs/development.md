@@ -89,7 +89,7 @@ EVALORA_WEB_DIR=target/dx/evalora-web/debug/web/public \
   cargo test --package evalora-api --test browser -- --ignored --test-threads=2
 ```
 
-Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every screen.
+Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every screen. A failed test adds `failure-<test name>.png`. In CI, they are in the `screenshots` file of the `test` job.
 
 | Suite | Covers |
 |---|---|
@@ -97,7 +97,7 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 | `crates/database/tests` | Every repository, constraints, and that database values match the Rust enums |
 | `crates/api/tests/journey.rs` | Registration to report, invitations, voice over WebSocket, practice |
 | `crates/api/tests/security.rs` | Access between organizations, token replay, API key limits, consent, private addresses |
-| `crates/api/tests/browser.rs` | The same journeys in a browser, an answer spoken into the microphone, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
+| `crates/api/tests/browser.rs` | The same journeys in a browser, an answer spoken into the microphone, a recorded video interview with an observer, a slow stylesheet, and 21 screens in dark, light and phone sizes |
 
 ## Conventions
 

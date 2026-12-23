@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    ContinueRequestParams, EnableParams as FetchEnable, EventRequestPaused, RequestPattern,
+};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     InsertTextParams, MouseButton,
@@ -105,7 +108,9 @@ impl Tab {
                 return value;
             }
             if start.elapsed() > Duration::from_secs(15) {
-                self.shot("failure").await;
+                // The thread is named after the test, so tests keep their own pictures.
+                let thread = std::thread::current();
+                self.shot(&format!("failure-{}", thread.name().unwrap_or("test"))).await;
                 let text = self.js("location.pathname + '\\n' + document.body.innerText").await;
                 panic!(
                     "waited for {what}\n{}\n{:?}",
@@ -149,6 +154,9 @@ impl Tab {
         self.point("field", field).await;
         self.js("document.activeElement.select?.()").await;
         self.page.execute(InsertTextParams::new(text)).await.unwrap();
+        // Typing goes wherever the focus is, so check that it was this field.
+        let script = format!("__find('field', {})?.value === {}", json!(field), json!(text));
+        self.until(&format!("the text in {field}"), &script).await;
     }
 
     async fn enter(&self) {
@@ -245,6 +253,33 @@ async fn finish(tabs: Vec<Tab>, mut browser: Browser) {
     }
     browser.close().await.unwrap();
     let _ = browser.wait().await;
+}
+
+/// An unstyled form would jump when the styles arrive, and move from under the mouse.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs a browser and a web build"]
+async fn nothing_is_drawn_before_the_styles_arrive(pool: PgPool) {
+    let (app, browser) = start(pool).await;
+    let ana = app.register("Ana").await;
+    let tab = Tab::open(&browser, "about:blank").await;
+    let mut held = tab.page.event_listener::<EventRequestPaused>().await.unwrap();
+    let styles = RequestPattern::builder().url_pattern("*.css").build();
+    tab.page.execute(FetchEnable::builder().pattern(styles).build()).await.unwrap();
+    let page = tab.page.clone();
+    tokio::spawn(async move {
+        while let Some(event) = held.next().await {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let _ = page.execute(ContinueRequestParams::new(event.request_id.clone())).await;
+        }
+    });
+    tab.goto(&app.url).await;
+    let drawn = "performance.getEntriesByName('first-contentful-paint')[0]?.startTime";
+    let drawn = tab.until("the first drawing", drawn).await.as_f64().unwrap();
+    let styled = "performance.getEntriesByType('resource').find((e) => e.name.endsWith('.css'))?.responseEnd";
+    let styled = tab.until("the styles", styled).await.as_f64().unwrap();
+    assert!(drawn >= styled, "drawn after {drawn} ms, but styled after {styled} ms");
+    sign_in(&tab, &ana.email).await;
+    finish(vec![tab], browser).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
