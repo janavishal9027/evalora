@@ -73,7 +73,7 @@ mod tests {
     struct Scripted(Mutex<Vec<Result<String, AiError>>>, &'static str);
 
     impl Scripted {
-        fn new(name: &'static str, mut replies: Vec<Result<&str, AiError>>) -> Arc<dyn ChatModel> {
+        fn model(name: &'static str, mut replies: Vec<Result<&str, AiError>>) -> Arc<dyn ChatModel> {
             replies.reverse();
             Arc::new(Self(Mutex::new(replies.into_iter().map(|r| r.map(str::to_owned)).collect()), name))
         }
@@ -103,7 +103,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_transient_errors_on_the_same_model() {
-        let model = chain(vec![Scripted::new(
+        let model = chain(vec![Scripted::model(
             "a",
             vec![Err(AiError::RateLimited), Err(AiError::Timeout), Ok("done")],
         )]);
@@ -112,15 +112,15 @@ mod tests {
 
     #[tokio::test]
     async fn moves_on_at_once_when_retrying_cannot_help() {
-        let first = Scripted::new("a", vec![Err(AiError::Unauthorized), Ok("should not be reached")]);
-        let model = chain(vec![first, Scripted::new("b", vec![Ok("from b")])]);
+        let first = Scripted::model("a", vec![Err(AiError::Unauthorized), Ok("should not be reached")]);
+        let model = chain(vec![first, Scripted::model("b", vec![Ok("from b")])]);
         assert_eq!(model.complete(&request()).await, Ok("from b".into()));
     }
 
     #[tokio::test]
     async fn reports_the_last_error_when_everything_fails() {
         let model =
-            chain(vec![Scripted::new("a", vec![]), Scripted::new("b", vec![Err(AiError::Unauthorized)])]);
+            chain(vec![Scripted::model("a", vec![]), Scripted::model("b", vec![Err(AiError::Unauthorized)])]);
         assert_eq!(model.complete(&request()).await, Err(AiError::Unauthorized));
     }
 
