@@ -153,7 +153,7 @@ fn describe_question(input: &EvaluationInput<'_>, index: usize, question: &Quest
 }
 
 /// Structured work in words, for prompts.
-pub(crate) fn describe_answer(question: &QuestionInput, answer: &Answer) -> String {
+pub fn describe_answer(question: &QuestionInput, answer: &Answer) -> String {
     let mut parts = Vec::new();
     if !answer.selected_options.is_empty() {
         let labels: Vec<_> = answer
