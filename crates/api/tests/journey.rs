@@ -1,0 +1,316 @@
+//! The journeys in the requirements, over real HTTP and WebSockets.
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use reqwest::Method;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{App, question};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn from_registration_to_a_reviewed_report(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+
+    // Verify the email address, then sign in again.
+    let link = app.mailed_link(&ana.email, "/verify-email?token=").await;
+    let token = link.split("token=").nth(1).unwrap();
+    app.post("/auth/verify-email", "", json!({ "token": token })).await;
+    let login = json!({ "email": "ANA@example.com ", "password": "correct horse battery" });
+    let token = app.post("/auth/login", "", login).await["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(app.get("/me", &token).await["email_verified"], true);
+
+    // Generate, review and save an interview.
+    let brief =
+        json!({ "project_id": ana.project, "brief": "Java backend, 3 years, Kafka", "language": "en" });
+    let draft = app.post(&format!("/orgs/{}/interviews/generate", ana.org), &token, brief).await;
+    assert_eq!(draft["questions"].as_array().unwrap().len(), 2);
+    let interviews = format!("/orgs/{}/interviews", ana.org);
+    assert_eq!(app.get(&interviews, &token).await["total"], 0, "generation saves nothing");
+    let interview = app.post(&interviews, &token, draft).await;
+    let id = interview["id"].as_str().unwrap();
+    let invite = json!({ "candidate_ids": [], "expires_in_days": 7 });
+    assert_eq!(app.status(Method::POST, &format!("/interviews/{id}/invitations"), &token, invite).await, 422);
+    app.put(&format!("/interviews/{id}/status"), &token, json!({ "status": "published" })).await;
+
+    // Invite a candidate by email.
+    let candidate = json!({ "name": "Cam", "email": "cam@example.com" });
+    let candidate = app.post(&format!("/orgs/{}/candidates", ana.org), &token, candidate).await;
+    let invite = json!({ "candidate_ids": [candidate["id"]], "expires_in_days": 7, "send_email": true });
+    let invitations = app.post(&format!("/interviews/{id}/invitations"), &token, invite).await;
+    let link = app.mailed_link("cam@example.com", "/invite/").await;
+    assert_eq!(invitations[0]["link"], link);
+    let secret = link.rsplit('/').next().unwrap();
+    let page = app.get(&format!("/public/invitations/{secret}"), "").await;
+    assert_eq!((&page["candidate_name"], &page["resumable"]), (&json!("Cam"), &json!(false)));
+
+    // Take the interview.
+    let start = json!({ "channel": "chat" });
+    let access = app.post(&format!("/public/invitations/{secret}/sessions"), "", start.clone()).await;
+    let session = access["token"].as_str().unwrap();
+    let state = app.post("/live/turns", session, json!({})).await;
+    assert_eq!((&state["phase"], state["messages"].as_array().unwrap().len()), (&json!("asking"), 1));
+    assert!(state["question"].get("expected_answer").is_none() && !state.to_string().contains("Offsets"));
+    let state = app.post("/live/turns", session, json!({ "content": "It was too vague" })).await;
+    assert_eq!((&state["question_index"], &state["messages"][2]["is_follow_up"]), (&json!(0), &json!(true)));
+    let state = app.post("/live/turns", session, json!({ "content": "I committed offsets manually." })).await;
+    assert_eq!(state["question_index"], 1);
+
+    // Losing the connection and opening the link again resumes in place, and ends the old token.
+    let access = app.post(&format!("/public/invitations/{secret}/sessions"), "", start.clone()).await;
+    assert_eq!(app.status(Method::GET, "/live", session, Value::Null).await, 401);
+    let session = access["token"].as_str().unwrap();
+    assert_eq!(app.get("/live", session).await["question_index"], 1);
+
+    let board = json!({ "whiteboard": { "shapes": [] }, "code": "" });
+    app.put("/live/answer", session, board).await;
+    app.post("/live/turns", session, json!({ "action": "next" })).await;
+    let state = app.post("/live/turns", session, json!({ "content": "Nothing to add" })).await;
+    assert_eq!(state["status"], "completed");
+    assert_eq!(app.status(Method::POST, "/live/turns", session, json!({ "content": "x" })).await, 409);
+    let (status, _) =
+        app.call(Method::POST, &format!("/public/invitations/{secret}/sessions"), "", start).await;
+    assert_eq!(status, 409, "an invitation works for one interview");
+
+    // The worker evaluates it.
+    evalora_api::work_once(&app.state).await;
+    let path = format!("/sessions/{}", access["session_id"].as_str().unwrap());
+    let detail = app.get(&path, &token).await;
+    let report = &detail["report"];
+    assert_eq!((&report["status"], &report["overall_score"]), (&json!("ready"), &json!(7.5)));
+    assert_eq!(report["scores"][1]["evidence"], json!(["committed offsets manually"]), "{report}");
+    let review = json!({ "decision": "advance", "notes": "Strong" });
+    let detail = app.put(&format!("{path}/review"), &token, review).await;
+    assert_eq!(detail["report"]["reviewed_by"], "Ana");
+    let candidate = app.get(&format!("/candidates/{}", candidate["id"].as_str().unwrap()), &token).await;
+    assert_eq!(candidate["invitations"][0]["status"], "reviewed");
+    app.mailed_link(&ana.email, &path).await;
+    assert!(app.get("/notifications", &token).await["total"].as_i64().unwrap() >= 2);
+
+    let dashboard = app.get(&format!("/orgs/{}/dashboard", ana.org), &token).await;
+    assert_eq!((&dashboard["sessions"], &dashboard["average_score"]), (&json!(1), &json!(7.5)));
+
+    // Practise the same interview.
+    let practice = json!({ "interview_id": id, "channel": "chat", "resume_text": "Built Kafka consumers" });
+    let practice = app.post("/practice-sessions", &token, practice).await;
+    let path = format!("/practice-sessions/{}", practice["summary"]["id"].as_str().unwrap());
+    let answer = json!({ "question_id": practice["questions"][0]["id"], "answer": "I built one." });
+    let attempt = app.post(&format!("{path}/attempts"), &token, answer).await;
+    assert_eq!(attempt["feedback"]["score"], 6.5);
+    let suggest = json!({ "question_id": practice["questions"][0]["id"], "instruction": "shorter" });
+    app.post(&format!("{path}/suggest"), &token, suggest).await;
+    assert_eq!(app.get(&path, &token).await["summary"]["average_score"], 6.5);
+    let dashboard = app.get(&format!("/orgs/{}/dashboard", ana.org), &token).await;
+    assert_eq!(dashboard["sessions"], 1, "practice is not counted as an interview");
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn without_a_provider_the_script_runs_and_nothing_is_invented(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let interview = app.interview(&ana, json!([question("First?"), question("Second?")]), json!({})).await;
+    let slug = interview["public_slug"].as_str().unwrap();
+    let start = json!({ "name": "Cam", "channel": "chat" });
+    let access = app.post(&format!("/public/interviews/{slug}/sessions"), "", start).await;
+    let session = access["token"].as_str().unwrap();
+    let state = app.post("/live/turns", session, json!({})).await;
+    assert_eq!(state["scripted"], true);
+    assert!(state["messages"][0]["content"].as_str().unwrap().contains("First?"));
+    let state = app.post("/live/turns", session, json!({ "content": "An answer" })).await;
+    assert!(state["messages"][2]["content"].as_str().unwrap().contains("Second?"));
+    assert_eq!(app.status(Method::POST, "/live/turns", session, json!({ "content": "  " })).await, 422);
+    let state = app.post("/live/turns", session, json!({ "action": "previous" })).await;
+    assert_eq!(state["question_index"], 0);
+    app.post("/live/complete", session, Value::Null).await;
+
+    evalora_api::work_once(&app.state).await;
+    let detail = app.get(&format!("/sessions/{}", access["session_id"].as_str().unwrap()), &ana.token).await;
+    let report = &detail["report"];
+    assert_eq!((&report["status"], &report["overall_score"]), (&json!("failed"), &Value::Null));
+    assert!(report["error"].as_str().unwrap().contains("No AI provider"));
+
+    let brief = json!({ "project_id": ana.project, "brief": "x", "language": "en" });
+    let generate = format!("/orgs/{}/interviews/generate", ana.org);
+    assert_eq!(app.status(Method::POST, &generate, &ana.token, brief).await, 503);
+    let practice = json!({ "interview_id": interview["id"], "channel": "chat" });
+    let practice = app.post("/practice-sessions", &ana.token, practice).await;
+    assert_eq!(practice["coaching_available"], false);
+    let answer = json!({ "question_id": practice["questions"][0]["id"], "answer": "Hi" });
+    let path = format!("/practice-sessions/{}/attempts", practice["summary"]["id"].as_str().unwrap());
+    assert_eq!(app.post(&path, &ana.token, answer).await["score"], Value::Null);
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn a_turn_streams_words_then_the_new_state(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+    let interview = app.interview(&ana, json!([question("First?")]), json!({})).await;
+    let path = format!("/interviews/{}/preview", interview["id"].as_str().unwrap());
+    let access = app.post(&path, &ana.token, json!({ "channel": "chat" })).await;
+    let request = app.request(Method::POST, "/live/turns", access["token"].as_str().unwrap());
+    let response = request.header("accept", "application/x-ndjson").json(&json!({})).send().await.unwrap();
+    let body = response.text().await.unwrap();
+    let lines: Vec<Value> = body.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let said: String = lines.iter().filter_map(|line| line["delta"].as_str()).collect();
+    assert!(lines.len() > 3, "{body}");
+    assert_eq!(said.trim(), "Thanks. Let us continue.");
+    assert_eq!(lines.last().unwrap()["session"]["phase"], "asking");
+    let sessions = app.get(&format!("/orgs/{}/sessions", ana.org), &ana.token).await;
+    assert_eq!(sessions["total"], 0, "previews are not listed");
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn coding_choices_events_and_recordings(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let questions = json!([
+        { "kind": "coding", "difficulty": "easy", "text": "Echo", "test_cases": [
+            { "input": "1", "expected_output": "1" }, { "input": "2", "expected_output": "3", "is_hidden": true }] },
+        { "kind": "single_choice", "difficulty": "easy", "text": "Pick",
+          "options": [{ "label": "a", "is_correct": true }, { "label": "b" }] },
+    ]);
+    let settings = json!({ "integrity_enabled": true, "recording_enabled": true });
+    let interview = app.interview(&ana, questions, settings).await;
+    let sessions = format!("/public/interviews/{}/sessions", interview["public_slug"].as_str().unwrap());
+    let start = |consent: bool| json!({ "name": "Cam", "channel": "video", "consent": consent });
+    assert_eq!(app.status(Method::POST, &sessions, "", start(false)).await, 422, "consent comes first");
+    let access = app.post(&sessions, "", start(true)).await;
+    let session = access["token"].as_str().unwrap();
+    let state = app.post("/live/turns", session, json!({})).await;
+    assert_eq!(state["question"]["sample_cases"], json!([["1", "1"]]), "hidden cases stay hidden");
+
+    let run = app.post("/live/run-code", session, json!({ "code": "x", "language": "python" })).await;
+    assert_eq!((&run["cases"][0]["passed"], &run["cases"][1]["passed"]), (&json!(true), &json!(false)));
+    assert_eq!(run["cases"][1]["actual_output"], "");
+    // An answer on screen is enough. No message is needed.
+    let state = app.post("/live/turns", session, json!({})).await;
+    assert_eq!(state["question_index"], 1);
+    assert!(!state.to_string().contains("is_correct"));
+    let pick = |i: i32| json!({ "selected_options": [i] });
+    assert_eq!(app.status(Method::PUT, "/live/answer", session, pick(7)).await, 422);
+    app.put("/live/answer", session, pick(0)).await;
+
+    app.post("/live/events", session, json!({ "kind": "paste", "detail": "20 characters" })).await;
+    let upload = |bytes: &'static [u8]| {
+        app.request(Method::POST, "/live/recordings?kind=video", session)
+            .header("content-type", "video/webm;codecs=vp9")
+            .body(bytes)
+            .send()
+    };
+    assert_eq!(upload(b"<html>").await.unwrap().status(), 400, "content is checked, not just its label");
+    assert_eq!(upload(b"\x1a\x45\xdf\xa3data").await.unwrap().status(), 201);
+    app.post("/live/complete", session, Value::Null).await;
+    let path = format!("/sessions/{}", access["session_id"].as_str().unwrap());
+    let detail = app.get(&path, &ana.token).await;
+    assert_eq!(detail["events"][0]["kind"], "paste");
+    assert_eq!(detail["answers"][0]["answer"]["execution"]["cases"][1]["passed"], false);
+    let recording = format!("{path}/recordings/{}", detail["recordings"][0]["id"].as_str().unwrap());
+    let file = app.request(Method::GET, &recording, &ana.token).send().await.unwrap();
+    assert_eq!(file.headers()["content-disposition"], "attachment; filename=\"recording.webm\"");
+    assert_eq!(file.bytes().await.unwrap().as_ref(), b"\x1a\x45\xdf\xa3data");
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(app: &App, path: &str, token: &str) -> Socket {
+    let url = format!("{}/api/v1{path}", app.url.replace("http://", "ws://"));
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert("sec-websocket-protocol", format!("evalora, {token}").parse().unwrap());
+    let (socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(response.headers()["sec-websocket-protocol"], "evalora", "the token is not echoed");
+    socket
+}
+
+/// Reads until a JSON message of the wanted type arrives, collecting everything before it.
+async fn until(socket: &mut Socket, wanted: &str) -> (Value, Vec<Message>) {
+    let mut before = Vec::new();
+    let search = async {
+        loop {
+            let message = socket.next().await.unwrap().unwrap();
+            if let Message::Text(text) = &message {
+                let value: Value = serde_json::from_str(text).unwrap();
+                if value["type"] == wanted {
+                    return value;
+                }
+            }
+            before.push(message);
+        }
+    };
+    let found = tokio::time::timeout(Duration::from_secs(20), search).await;
+    (found.unwrap_or_else(|_| panic!("no {wanted} message")), before)
+}
+
+/// 16 kHz PCM: a loud tone or silence.
+fn pcm(milliseconds: usize, loud: bool) -> Message {
+    let samples =
+        (0..milliseconds * 16).map(|i| if loud { ((i as f32 * 0.3).sin() * 9000.0) as i16 } else { 0 });
+    Message::Binary(samples.flat_map(i16::to_le_bytes).collect::<Vec<u8>>().into())
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn a_spoken_conversation(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+    let interview = app.interview(&ana, json!([question("First?"), question("Second?")]), json!({})).await;
+    let path = format!("/interviews/{}/preview", interview["id"].as_str().unwrap());
+    let access = app.post(&path, &ana.token, json!({ "channel": "voice" })).await;
+    let mut socket = connect(&app, "/live/voice", access["token"].as_str().unwrap()).await;
+
+    let (state, _) = until(&mut socket, "state").await;
+    assert_eq!(state["session"]["speech_to_text"], true);
+    let (state, before) = until(&mut socket, "state").await;
+    assert_eq!(state["session"]["phase"], "asking");
+    assert!(
+        before.iter().any(|m| matches!(m, Message::Binary(b) if b.as_ref() == b"ID3-audio")),
+        "greeting is spoken"
+    );
+
+    // Speaking over the interviewer stops playback.
+    socket.send(Message::text(json!({ "type": "playback", "playing": true }).to_string())).await.unwrap();
+    for _ in 0..10 {
+        socket.send(pcm(100, true)).await.unwrap();
+    }
+    until(&mut socket, "interrupt").await;
+    for _ in 0..15 {
+        socket.send(pcm(100, false)).await.unwrap();
+    }
+    let (transcript, _) = until(&mut socket, "transcript").await;
+    assert_eq!(transcript["text"], "I committed offsets manually.");
+    let (state, before) = until(&mut socket, "state").await;
+    assert_eq!(state["session"]["question_index"], 1);
+    let spoken = before.iter().filter(|m| m.to_text().is_ok_and(|t| t.contains("\"speak\""))).count();
+    assert!(spoken >= 1);
+    assert_eq!(state["session"]["messages"][1]["source"], "voice");
+    socket.close(None).await.unwrap();
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn an_observer_and_a_candidate_exchange_signals(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let interview = app.interview(&ana, json!([question("First?")]), json!({})).await;
+    let path = format!("/interviews/{}/preview", interview["id"].as_str().unwrap());
+    let access = app.post(&path, &ana.token, json!({ "channel": "video" })).await;
+    let mut candidate = connect(&app, "/live/signal", access["token"].as_str().unwrap()).await;
+    until(&mut candidate, "ready").await;
+    let observe = format!("/sessions/{}/observe", access["session_id"].as_str().unwrap());
+    let mut observer = connect(&app, &observe, &ana.token).await;
+    until(&mut observer, "candidate_online").await;
+    let (joined, _) = until(&mut candidate, "observer_joined").await;
+    let offer = json!({ "peer": joined["peer"], "data": { "sdp": "offer" } });
+    candidate.send(Message::text(offer.to_string())).await.unwrap();
+    assert_eq!(until(&mut observer, "signal").await.0["data"]["sdp"], "offer");
+    observer.send(Message::text(json!({ "data": { "sdp": "answer" } }).to_string())).await.unwrap();
+    assert_eq!(until(&mut candidate, "signal").await.0["data"]["sdp"], "answer");
+    observer.close(None).await.unwrap();
+    until(&mut candidate, "observer_left").await;
+}
