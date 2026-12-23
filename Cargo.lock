@@ -2319,7 +2319,6 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "async-trait",
- "base64 0.22.1",
  "futures",
  "reqwest 0.13.5",
  "schemars",
@@ -2374,6 +2373,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tokio",
  "tracing",
 ]
 
@@ -2426,13 +2426,14 @@ dependencies = [
 name = "evalora-interview-engine"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "evalora-ai",
  "evalora-domain",
  "futures",
  "schemars",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -2464,13 +2465,11 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "chrono",
- "evalora-domain",
  "jsonwebtoken",
  "rand 0.10.5",
  "serde",
  "sha2 0.10.9",
  "thiserror 2.0.24",
- "tokio",
  "url",
  "uuid",
 ]
