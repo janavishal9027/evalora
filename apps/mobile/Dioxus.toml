@@ -1,0 +1,26 @@
+[application]
+name = "Evalora"
+
+[bundle]
+identifier = "io.github.janavishal9027.evalora"
+publisher = "Evalora"
+short_description = "AI-powered interview platform"
+
+[permissions]
+camera = { description = "Shows your camera during a video interview" }
+microphone = { description = "Lets you answer out loud" }
+
+[android]
+min_sdk = 28
+
+# The web view asks for this together with the microphone. Without it, Android
+# refuses both.
+[android.permissions]
+"android.permission.MODIFY_AUDIO_SETTINGS" = { description = "Plays the interviewer's voice while the microphone is on" }
+
+# Phones without a camera or microphone can still use chat interviews.
+[android.raw]
+manifest = """
+<uses-feature android:name="android.hardware.camera" android:required="false" />
+<uses-feature android:name="android.hardware.microphone" android:required="false" />
+"""

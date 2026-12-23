@@ -72,7 +72,7 @@ impl Api {
     /// Call once, from the root component.
     pub fn new() -> Self {
         Self {
-            client: CopyValue::new(Client::new()),
+            client: CopyValue::new(client()),
             base: Signal::new(default_base()),
             token: Signal::new(None),
             renewing: CopyValue::new(Rc::default()),
@@ -271,6 +271,28 @@ impl Api {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn client() -> Client {
+    Client::new()
+}
+
+/// The default client asks Android's certificate store, which works only with a
+/// Java library that `dx` does not add to the app, and panics without it.
+#[cfg(target_os = "android")]
+fn client() -> Client {
+    with_bundled_roots().unwrap_or_default()
+}
+
+/// Trusts Mozilla's root certificates, compiled into the app.
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+fn with_bundled_roots() -> reqwest::Result<Client> {
+    let roots: reqwest::Result<Vec<_>> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|certificate| reqwest::Certificate::from_der(certificate))
+        .collect();
+    Client::builder().tls_certs_only(roots?).build()
+}
+
 async fn read<T: DeserializeOwned>(response: Response) -> Outcome<T> {
     let text = response.text().await.map_err(|_| Failure::offline())?;
     // Empty answers read as `()`.
@@ -306,6 +328,11 @@ pub fn with_query(path: &str, values: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_android_client_accepts_its_bundled_certificates() {
+        assert!(with_bundled_roots().is_ok());
+    }
 
     #[test]
     fn queries_are_encoded_and_skip_empty_values() {
