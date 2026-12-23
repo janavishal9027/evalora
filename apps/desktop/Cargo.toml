@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+# `dx` names the installed app after this.
+[[bin]]
+name = "evalora"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 

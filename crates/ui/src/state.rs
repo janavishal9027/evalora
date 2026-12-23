@@ -56,7 +56,8 @@ impl App {
             org: Signal::new(None),
             project: Signal::new(None),
             projects: Signal::new(Vec::new()),
-            toasts: Signal::new(Vec::new()),
+            // `toast` changes it from the root scope.
+            toasts: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
             next: Signal::new(None),
         }
     }
