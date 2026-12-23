@@ -46,6 +46,9 @@ pub struct PracticeSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PracticeDetail {
     pub summary: PracticeSummary,
+    /// The organization whose providers coach and speak.
+    pub organization_id: Uuid,
+    pub language: String,
     pub company: String,
     pub job_description: String,
     pub resume_text: String,

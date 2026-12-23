@@ -66,6 +66,8 @@ async fn detail(state: &AppState, actor: &Actor, id: Uuid) -> ApiResult<Json<Pra
     let models = state.models(row.organization_id).await?;
     Ok(Json(PracticeDetail {
         summary: state.db().practice_summary(actor.user_id, id).await?,
+        organization_id: row.organization_id,
+        language: interview.language,
         company: row.company,
         job_description: row.job_description,
         resume_text: row.resume_text,

@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const WIDTH: f32 = 1600.0;
 pub const HEIGHT: f32 = 1000.0;
 pub const COLORS: &[&str] = &["#ede7dc", "#e8835f", "#5aa3dd", "#46b585", "#d9a33c", "#a88ce0"];
+pub const BACKGROUND: &str = "#1c1915";
+/// The arrowhead that connectors refer to.
+pub const ARROW: &str = r##"<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>"##;
 const MAX_SHAPES: usize = 2_000;
 const MAX_POINTS: usize = 5_000;
 
@@ -156,11 +159,9 @@ impl Board {
         Ok(())
     }
 
-    /// A standalone SVG document.
-    pub fn to_svg(&self) -> String {
-        let mut svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="sans-serif" font-size="22"><rect width="100%" height="100%" fill="#1c1915"/><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>"##
-        );
+    /// The drawing as SVG elements. Text from people is escaped.
+    pub fn markup(&self) -> String {
+        let mut svg = String::new();
         for shape in &self.shapes {
             let color = shape.css_color();
             // Writing to a String cannot fail.
@@ -199,8 +200,15 @@ impl Board {
                 }
             };
         }
-        svg.push_str("</svg>");
         svg
+    }
+
+    /// A complete SVG file, for exports and reports.
+    pub fn to_svg(&self) -> String {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="sans-serif" font-size="22"><rect width="100%" height="100%" fill="{BACKGROUND}"/><defs>{ARROW}</defs>{}</svg>"##,
+            self.markup()
+        )
     }
 
     /// Describes the diagram in words for the evaluator.

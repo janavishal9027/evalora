@@ -10,6 +10,13 @@ pub struct UnknownVariant {
     pub value: String,
 }
 
+/// What every enumeration here offers, for code that works with any of them.
+pub trait Variants: Copy + PartialEq + 'static {
+    const VARIANTS: &'static [Self];
+    fn text(self) -> &'static str;
+    fn name(self) -> &'static str;
+}
+
 macro_rules! string_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal, $label:literal;)+ }) => {
         $(#[$meta])*
@@ -27,6 +34,16 @@ macro_rules! string_enum {
             /// The form shown to people.
             pub const fn label(self) -> &'static str {
                 match self { $(Self::$variant => $label,)+ }
+            }
+        }
+
+        impl Variants for $name {
+            const VARIANTS: &'static [Self] = Self::ALL;
+            fn text(self) -> &'static str {
+                self.as_str()
+            }
+            fn name(self) -> &'static str {
+                self.label()
             }
         }
 

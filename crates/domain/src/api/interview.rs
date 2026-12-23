@@ -197,7 +197,6 @@ impl QuestionInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Question {
-    pub id: Uuid,
     #[serde(default)]
     pub interview_id: Option<Uuid>,
     #[serde(default)]
@@ -205,8 +204,15 @@ pub struct Question {
     #[serde(default)]
     pub category: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Holds the ID too. A second one here would appear twice in the JSON.
     #[serde(flatten)]
     pub content: QuestionInput,
+}
+
+impl Question {
+    pub fn id(&self) -> Uuid {
+        self.content.id.unwrap_or_default()
+    }
 }
 
 /// Everything the builder edits. Saving replaces the stored interview, so
@@ -393,6 +399,21 @@ mod tests {
         let options =
             (0..3).map(|i| ChoiceOption { label: format!("o{i}"), is_correct: i < correct }).collect();
         QuestionInput { kind: QuestionKind::SingleChoice, text: "Pick".into(), options, ..Default::default() }
+    }
+
+    #[test]
+    fn a_question_survives_the_trip_through_json_text() {
+        let id = Uuid::from_u128(7);
+        let question = Question {
+            interview_id: None,
+            interview_title: None,
+            category: None,
+            created_at: DateTime::UNIX_EPOCH,
+            content: QuestionInput { id: Some(id), ..choice(1) },
+        };
+        let text = serde_json::to_string(&question).unwrap();
+        assert_eq!(text.matches("\"id\"").count(), 1);
+        assert_eq!(serde_json::from_str::<Question>(&text).unwrap().id(), id);
     }
 
     #[test]
