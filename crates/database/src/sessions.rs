@@ -150,12 +150,14 @@ impl Db {
         changed(sqlx::query(sql).bind(id).bind(token_hash).bind(channel.as_str()).execute(&self.pool).await?)
     }
 
+    /// Tokens outlive the interview by an hour, for the last recording to arrive.
     pub async fn session_by_token(&self, token_hash: &[u8]) -> Result<Option<SessionRow>> {
         let sql = "SELECT s.id, s.organization_id, o.name AS organization, s.interview_id, s.is_preview,
                           s.participant_name, s.channel, s.status, s.phase, s.question_index, s.follow_ups_asked,
                           s.monitoring_consent, s.started_at
                    FROM interview_sessions s JOIN organizations o ON o.id = s.organization_id
-                   WHERE s.access_token_hash = $1";
+                   WHERE s.access_token_hash = $1
+                     AND (s.completed_at IS NULL OR s.completed_at > now() - interval '1 hour')";
         Ok(sqlx::query_as(sql).bind(token_hash).fetch_optional(&self.pool).await?)
     }
 

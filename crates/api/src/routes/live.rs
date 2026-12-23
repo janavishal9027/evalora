@@ -14,6 +14,7 @@ use futures::{StreamExt, stream};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
+use uuid::Uuid;
 
 use super::sessions::signal;
 use crate::error::{ApiError, ApiResult};
@@ -35,7 +36,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         )
         .body::<TurnRequest>()
         .returns::<LiveSession>(),
-        put("/live/answer", "Save choices, code or a drawing for the current question", save_answer)
+        put("/live/answer", "Save choices, code or a drawing for a question", save_answer)
+            .query::<AnswerQuery>()
             .body::<Answer>(),
         post("/live/run-code", "Run code in the sandbox", run_code)
             .body::<RunCode>()
@@ -96,19 +98,34 @@ async fn turn(
     Ok(([(CONTENT_TYPE, "application/x-ndjson")], axum::body::Body::from_stream(lines)).into_response())
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct AnswerQuery {
+    /// The question the answer belongs to. The interviewer may have moved on since it was written.
+    question: Option<Uuid>,
+}
+
 async fn save_answer(
     State(state): State<AppState>,
     live: Live,
+    Query(query): Query<AnswerQuery>,
     Body(answer): Body<Answer>,
 ) -> ApiResult<StatusCode> {
     answer.validate()?;
-    let view = state.live_view(&live).await?;
-    let question = view.question.ok_or_else(|| ApiError::bad("There is no question to answer right now."))?;
-    let options = question.options.len();
+    let id = match query.question {
+        Some(id) => id,
+        None => {
+            let current = state.live_view(&live).await?.question;
+            current.ok_or_else(|| ApiError::bad("There is no question to answer right now."))?.id
+        }
+    };
+    let interview = state.db().interview(live.session.interview_id).await?.content;
+    let question = interview.questions.iter().find(|question| question.id == Some(id));
+    let options =
+        question.ok_or_else(|| ApiError::bad("This question is not in the interview."))?.options.len();
     if answer.selected_options.iter().any(|i| usize::try_from(*i).map_or(true, |i| i >= options)) {
         return Err(ApiError::field("selected_options", "Unknown option."));
     }
-    state.db().save_answer(live.session.id, question.id, &answer).await?;
+    state.db().save_answer(live.session.id, id, &answer).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

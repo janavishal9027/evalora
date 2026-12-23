@@ -70,6 +70,11 @@ pub fn router(state: AppState) -> Router {
         // Unknown paths belong to the client-side router.
         let index = ServeFile::new(directory.join("index.html"));
         app = app.fallback_service(ServeDir::new(directory).precompressed_br().fallback(index));
+        // A missing file is an error here, not a page. Old tabs ask for files of an earlier release.
+        for folder in ["assets", "wasm"] {
+            let files = ServeDir::new(directory.join(folder)).precompressed_br();
+            app = app.nest_service(&format!("/{folder}"), files);
+        }
     }
     for (name, value) in security {
         app = app.layer(SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value)));

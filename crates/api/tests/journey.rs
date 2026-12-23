@@ -197,6 +197,11 @@ async fn coding_choices_events_and_recordings(pool: PgPool) {
     let pick = |i: i32| json!({ "selected_options": [i] });
     assert_eq!(app.status(Method::PUT, "/live/answer", session, pick(7)).await, 422);
     app.put("/live/answer", session, pick(0)).await;
+    // Autosaving may finish after the interviewer has moved on. The answer names its question.
+    let late = format!("/live/answer?question={}", interview["questions"][0]["id"].as_str().unwrap());
+    app.put(&late, session, json!({ "code": "late", "code_language": "python" })).await;
+    let stranger = format!("/live/answer?question={}", uuid::Uuid::now_v7());
+    assert_eq!(app.status(Method::PUT, &stranger, session, json!({})).await, 400);
 
     app.post("/live/events", session, json!({ "kind": "paste", "detail": "20 characters" })).await;
     let upload = |bytes: &'static [u8]| {
@@ -211,7 +216,9 @@ async fn coding_choices_events_and_recordings(pool: PgPool) {
     let path = format!("/sessions/{}", access["session_id"].as_str().unwrap());
     let detail = app.get(&path, &ana.token).await;
     assert_eq!(detail["events"][0]["kind"], "paste");
-    assert_eq!(detail["answers"][0]["answer"]["execution"]["cases"][1]["passed"], false);
+    assert_eq!(detail["answers"][0]["answer"]["code"], "late");
+    assert_eq!(detail["answers"][0]["answer"]["execution"], Value::Null, "old results don't fit new code");
+    assert_eq!(detail["answers"][1]["answer"]["selected_options"], json!([0]));
     let recording = format!("{path}/recordings/{}", detail["recordings"][0]["id"].as_str().unwrap());
     let file = app.request(Method::GET, &recording, &ana.token).send().await.unwrap();
     assert_eq!(file.headers()["content-disposition"], "attachment; filename=\"recording.webm\"");
@@ -313,4 +320,12 @@ async fn an_observer_and_a_candidate_exchange_signals(pool: PgPool) {
     assert_eq!(until(&mut candidate, "signal").await.0["data"]["sdp"], "answer");
     observer.close(None).await.unwrap();
     until(&mut candidate, "observer_left").await;
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn support_messages_reach_the_configured_address(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    app.post("/support", &ana.token, json!({ "topic": "Login", "message": "see https://x.test/help" })).await;
+    assert_eq!(app.mailed_link("help@evalora.test", "x.test").await, "https://x.test/help");
 }

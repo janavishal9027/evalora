@@ -132,7 +132,8 @@ async fn parse_resume(
     Path(org): Path<Uuid>,
     mut form: Multipart,
 ) -> ApiResult<Json<ParsedResume>> {
-    state.require(&actor, On::Organization(org), Permission::ManageCandidates).await?;
+    // Nothing is stored, and people also read their own resume to practise with it.
+    state.member(&actor, org).await?;
     state.limit(Bucket::Expensive, &actor.user_id.to_string())?;
     let (_, bytes) = uploaded_file(&mut form).await?;
     let text = resume_text(bytes).await?;
