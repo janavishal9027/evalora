@@ -1,0 +1,15 @@
+[package]
+name = "evalora-mobile"
+description = "Evalora mobile client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+evalora-ui.workspace = true
+dioxus = { workspace = true, features = ["mobile"] }
