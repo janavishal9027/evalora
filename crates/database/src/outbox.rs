@@ -128,4 +128,11 @@ impl Db {
         .await?;
         Ok(())
     }
+
+    /// The address of whoever created the interview, and its title.
+    pub async fn completion_contact(&self, session: Uuid) -> Result<Option<(String, String)>> {
+        let sql = "SELECT u.email, i.title FROM interview_sessions s JOIN interviews i ON i.id = s.interview_id
+                   JOIN users u ON u.id = i.created_by WHERE s.id = $1";
+        Ok(sqlx::query_as(sql).bind(session).fetch_optional(&self.pool).await?)
+    }
 }

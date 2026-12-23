@@ -150,6 +150,24 @@ impl Db {
         Ok(())
     }
 
+    /// Hands an unverified account to the person who has just proved they own its
+    /// address. Whoever registered it earlier may be someone else, so their
+    /// password and sign-ins are removed.
+    pub async fn claim_unverified(&self, user: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let result = sqlx::query(
+            "UPDATE users SET password_hash = NULL, email_verified_at = now() WHERE id = $1 AND email_verified_at IS NULL",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() > 0 {
+            sqlx::query("DELETE FROM refresh_tokens WHERE user_id = $1").bind(user).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Deletes the account and organizations nobody else belongs to. Returns the
     /// storage keys of files that went with them.
     pub async fn delete_user(&self, user: Uuid) -> Result<Vec<String>> {
