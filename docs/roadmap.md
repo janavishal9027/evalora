@@ -17,9 +17,9 @@ What is built, how it was checked, and what is still open. **Checked** means a t
 | 9. Live coding, whiteboard, integrity monitoring | Done, not yet used with a real sandbox | Browser tests, with a stand-in sandbox |
 | 10. AI evaluation and reports | Done | Engine tests and browser test, with a stand-in AI provider |
 | 11. Practice, coaching, answer bank | Done | API and browser tests |
-| 12. Web, Windows, Android | Web and Windows done. **Android not built yet** | Web: debug and optimized builds. Windows: installer built but not installed. Sign-up, restart, camera and microphone were tried in the app itself |
+| 12. Web, Windows, Android | Web and Windows done. **Android not tried on a device yet** | Web: debug and optimized builds. Windows: installer built but not installed. Sign-up, restart, camera and microphone were tried in the app itself. Android: CI builds the app |
 | 13. Testing and optimization | Tests done. No load testing | See [Tests](development.md#tests) |
-| 14. Deployment | Written, **Docker and CI not run yet** | The server program was run with real settings, without Docker |
+| 14. Deployment | Done, not yet used on a public server | CI builds the image, starts the Compose setup and checks that the server and the web page answer |
 
 ## Not checked yet
 
@@ -29,8 +29,7 @@ These need accounts, hardware or tools that were not available during developmen
 |---|---|---|
 | OpenAI, Gemini, OpenRouter, Ollama and Claude | Requests follow each provider's documentation, but no real model has answered yet | Add a provider in the app and press **Test**, then generate an interview |
 | Real speech to text and text to speech | Speed and quality depend on the service | Take a voice interview and interrupt the interviewer |
-| Android | Never compiled or run on a device | The `android` job in CI builds it. Then try voice and video on a phone |
-| Docker image and Compose | Never built | The `container` job in CI builds and starts them |
+| Android on a device | CI builds the app, but nobody has opened it | Install the app from the `android` job on a phone, then try voice and video |
 | Piston | Requests follow its documentation | Turn on the sandbox and run code in each language |
 | Google and GitHub sign-in | Needs registered applications | Set the client ID and secret, then sign in |
 | SMTP and S3 | Needs real servers | Send an invitation, and record an interview |

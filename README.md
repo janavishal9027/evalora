@@ -25,7 +25,7 @@ You host it yourself and connect your own AI provider. There are no plans, credi
 - **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
 - **Integrity signals** such as leaving the page or pasting. Candidates agree to them first, and they are shown as signals, not as proof of cheating.
 
-The same application runs in the browser, on Windows and on Android. The Android version has not been built or tested yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
+The same application runs in the browser, on Windows and on Android. The Android version builds, but has not been tried on a device yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
 
 ## Start with Docker
 
