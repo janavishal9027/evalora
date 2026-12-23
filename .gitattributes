@@ -1,0 +1,5 @@
+# Migration checksums are computed from file bytes, so line endings must not vary.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.woff2 binary

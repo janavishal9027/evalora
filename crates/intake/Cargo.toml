@@ -1,0 +1,18 @@
+[package]
+name = "evalora-intake"
+description = "Candidate import: CSV/XLSX parsing and PDF resume text extraction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+calamine.workspace = true
+csv.workspace = true
+evalora-domain.workspace = true
+pdf-extract.workspace = true
+thiserror.workspace = true

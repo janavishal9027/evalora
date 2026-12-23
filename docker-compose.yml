@@ -1,0 +1,87 @@
+# Evalora with PostgreSQL, and optionally the sandbox that runs candidates' code.
+# docs/deployment explains the settings, which come from .env.
+name: evalora
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://evalora:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/evalora
+      BIND_ADDR: 0.0.0.0:8080
+      STATIC_DIR: /app/web
+      STORAGE_DIR: /data
+    ports:
+      # Only this machine by default. Put a reverse proxy with HTTPS in front.
+      - "${PUBLISH:-127.0.0.1:8080}:8080"
+    volumes:
+      - files:/data
+    networks: [default, sandbox]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evalora
+      POSTGRES_DB: evalora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "--username=evalora", "--dbname=evalora"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Turned on with COMPOSE_PROFILES=sandbox and PISTON_URL=http://sandbox:2000.
+  sandbox:
+    image: ghcr.io/engineer-man/piston
+    profiles: [sandbox]
+    restart: unless-stopped
+    # Piston creates a namespace and limits for each program, which needs this.
+    # On a public server, run it on a machine of its own.
+    privileged: true
+    environment:
+      PISTON_DISABLE_NETWORKING: "true"
+      PISTON_OUTPUT_MAX_SIZE: "65536"
+      PISTON_RUN_MEMORY_LIMIT: "268435456"
+    volumes:
+      - sandbox-packages:/piston/packages
+    tmpfs:
+      - /tmp:exec
+    # Apart from the database, and not reachable from outside.
+    networks: [sandbox]
+
+  # Installs the languages the editor offers, then exits.
+  sandbox-languages:
+    image: curlimages/curl:8.24.0
+    profiles: [sandbox]
+    entrypoint: ["sh", "/install.sh"]
+    command:
+      - python=3.12.0
+      - node=20.11.1
+      - typescript=5.0.3
+      - java=15.0.2
+      - gcc=10.2.0
+      - mono=6.12.0
+      - go=1.16.2
+      - rust=1.68.2
+      - ruby=3.0.1
+      - kotlin=1.8.20
+      - bash=5.2.0
+    volumes:
+      - ./deploy/sandbox-languages.sh:/install.sh:ro
+    networks: [sandbox]
+    depends_on: [sandbox]
+
+networks:
+  sandbox:
+
+volumes:
+  database:
+  files:
+  sandbox-packages:

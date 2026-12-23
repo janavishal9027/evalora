@@ -1,0 +1,20 @@
+[package]
+name = "evalora-desktop"
+description = "Evalora desktop client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# `dx` names the installed app after this.
+[[bin]]
+name = "evalora"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+evalora-ui.workspace = true
+dioxus = { workspace = true, features = ["desktop"] }

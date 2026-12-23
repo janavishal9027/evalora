@@ -1,0 +1,456 @@
+// Browser features that Dioxus has no API for. Installed once as `window.evalora`.
+// Every function that keeps running registers a stop function under a name, and
+// `evalora.stop(name)` ends it. `bridge` is Dioxus' channel to the Rust side.
+if (!window.evalora) {
+  const running = new Map();
+  const begin = (name, stop) => { evalora.stop(name); running.set(name, stop); };
+  /** Like `begin`, but waits for the stop. Dioxus closes a bridge when its function returns. */
+  const until = (name, stop) => new Promise((resolve) => begin(name, () => { stop(); resolve(); }));
+  const media = { stream: null, screen: null };
+  /** Observers' connections. While a screen is shared, they see it instead of the camera. */
+  const peers = new Map();
+  const picture = () => media.screen?.getVideoTracks()[0] ?? media.stream?.getVideoTracks()[0];
+  const showPicture = () => {
+    for (const { connection } of peers.values()) {
+      for (const sender of connection.getSenders()) if (sender.track?.kind === "video") sender.replaceTrack(picture() ?? null);
+    }
+  };
+  const post = (bridge, message) => { try { bridge.send(message); } catch { /* the page has moved on */ } };
+
+  const base64 = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  const reason = (error) => ({
+    NotAllowedError: "Access was blocked. Allow it in your browser's site settings, then try again.",
+    NotFoundError: "No device was found. Connect one and try again.",
+    NotReadableError: "Another program is using the device. Close it and try again.",
+  })[error?.name] ?? "The device could not be started.";
+  const recorderType = (kinds) => kinds.find((kind) => window.MediaRecorder?.isTypeSupported(kind));
+
+  /** Reads commands from Rust until the channel or the feature ends. */
+  const commands = async (bridge, handle) => {
+    for (;;) {
+      const command = await bridge.recv();
+      if (command === "stop" || handle(command) === false) return;
+    }
+  };
+
+  /** A socket that reconnects with growing delays until it is closed on purpose. */
+  const socket = (url, token, on) => {
+    let ws, timer, attempt = 0, closed = false;
+    const open = () => {
+      on.status(attempt ? "reconnecting" : "connecting");
+      ws = new WebSocket(url, ["evalora", token]);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => { on.status("online", attempt > 0); attempt = 0; };
+      ws.onmessage = ({ data }) => on.message(typeof data === "string" ? JSON.parse(data) : data);
+      ws.onclose = () => {
+        if (closed) return;
+        attempt += 1;
+        if (attempt > 8) return on.status("offline");
+        on.status("reconnecting");
+        timer = setTimeout(open, Math.min(500 * 2 ** (attempt - 1), 10000));
+      };
+    };
+    open();
+    return {
+      send: (data) => { if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === "object" && !(data instanceof ArrayBuffer) ? JSON.stringify(data) : data); },
+      close: () => { closed = true; clearTimeout(timer); ws.close(); },
+    };
+  };
+
+  /** Plays speech in order: server audio when there is some, the browser's voice otherwise. */
+  const speaker = (language, onPlaying) => {
+    const queue = [];
+    let audio = null, active = false, idle;
+    const setActive = (value) => {
+      clearTimeout(idle);
+      if (value === active) return;
+      // Sentences arrive one at a time, so a short gap is not the end.
+      if (value) { active = true; onPlaying(true); }
+      else idle = setTimeout(() => { active = false; onPlaying(false); }, 250);
+    };
+    let busy = false;
+    const next = () => {
+      const item = queue[0];
+      if (busy || !item || (item.wants && !item.audio)) return;
+      queue.shift();
+      busy = true;
+      setActive(true);
+      const done = () => {
+        if (item.over) return;
+        item.over = true; busy = false;
+        if (item.url) URL.revokeObjectURL(item.url);
+        if (!queue.length) setActive(false);
+        next();
+      };
+      item.cancel = () => { item.over = true; busy = false; };
+      const browserVoice = () => {
+        if (!window.speechSynthesis) return done();
+        const words = new SpeechSynthesisUtterance(item.text);
+        words.lang = language;
+        words.onend = words.onerror = done;
+        speechSynthesis.speak(words);
+        // Some systems have no voices and never report an end.
+        setTimeout(() => { if (!speechSynthesis.speaking) done(); }, 1500);
+      };
+      current = item;
+      if (!item.audio) return browserVoice();
+      item.url = URL.createObjectURL(new Blob([item.audio]));
+      audio = new Audio(item.url);
+      audio.onended = done;
+      audio.onerror = browserVoice;
+      audio.play().catch(() => { if (!item.over) browserVoice(); });
+    };
+    let current = null;
+    return {
+      say: (text, wants) => { queue.push({ text, wants, audio: null }); next(); },
+      audio: (data) => { const item = queue.find((i) => i.wants && !i.audio); if (item) { item.audio = data; next(); } },
+      stop: () => {
+        queue.length = 0;
+        current?.cancel?.();
+        audio?.pause();
+        window.speechSynthesis?.cancel();
+        setActive(false);
+      },
+    };
+  };
+
+  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  /** The browser's own speech recognition, used when the server has no provider. */
+  const recognize = (language, onText, onStart) => {
+    if (!Recognition) return null;
+    const recognition = new Recognition();
+    let stopped = false;
+    recognition.lang = language;
+    recognition.continuous = true;
+    recognition.onspeechstart = onStart;
+    recognition.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) onText(event.results[i][0].transcript.trim());
+      }
+    };
+    recognition.onend = () => { if (!stopped) setTimeout(() => { if (!stopped) try { recognition.start(); } catch { /* already running */ } }, 300); };
+    recognition.onerror = (event) => { if (event.error === "not-allowed" || event.error === "service-not-allowed") stopped = true; };
+    recognition.start();
+    return () => { stopped = true; recognition.stop(); };
+  };
+
+  const peerSignals = (peer, send) => {
+    peer.onicecandidate = ({ candidate }) => { if (candidate) send({ candidate: candidate.toJSON() }); };
+    const early = [];
+    return async (data) => {
+      if (data.candidate) {
+        if (peer.remoteDescription) await peer.addIceCandidate(data.candidate); else early.push(data.candidate);
+        return null;
+      }
+      await peer.setRemoteDescription(data.description);
+      for (const candidate of early.splice(0)) await peer.addIceCandidate(candidate);
+      return data.description.type;
+    };
+  };
+
+  window.evalora = {
+    stop: (name) => { const stop = running.get(name); running.delete(name); stop?.(); },
+
+    modal: (id) => { const dialog = document.getElementById(id); if (dialog && !dialog.open) dialog.showModal(); },
+    /** Keeps the newest line of a transcript in view. */
+    follow: (id) => { const list = document.getElementById(id); list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" }); },
+    focus: (id) => document.getElementById(id)?.focus(),
+    wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    print: () => window.print(),
+    theme: (name) => { document.documentElement.dataset.theme = name; evalora.set("theme", name); },
+
+    get: (key) => { try { return localStorage.getItem(`evalora.${key}`); } catch { return null; } },
+    set: (key, value) => {
+      try { value === null ? localStorage.removeItem(`evalora.${key}`) : localStorage.setItem(`evalora.${key}`, value); } catch { /* storage is off */ }
+    },
+    /** Per tab, so an interview in progress survives a reload but not the tab. */
+    getTab: (key) => { try { return sessionStorage.getItem(`evalora.${key}`); } catch { return null; } },
+    setTab: (key, value) => {
+      try { value === null ? sessionStorage.removeItem(`evalora.${key}`) : sessionStorage.setItem(`evalora.${key}`, value); } catch { /* storage is off */ }
+    },
+
+    copy: async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } },
+    save: (name, type, data) => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([bytes(data)], { type }));
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    },
+    play: (id, type, data) => {
+      const player = document.getElementById(id);
+      if (!player) return;
+      if (player.src) URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(new Blob([bytes(data)], { type }));
+      player.play().catch(() => {});
+    },
+
+    /** Asks for devices. Resolves to what is available, and never rejects. */
+    openMedia: async (video, audio) => {
+      const have = (kind) => media.stream?.getTracks().some((t) => t.kind === kind && t.readyState === "live") ?? false;
+      let error = "";
+      if (!navigator.mediaDevices) error = "This page needs HTTPS to use the camera or microphone.";
+      else if ((video && !have("video")) || (audio && !have("audio"))) {
+        evalora.closeMedia();
+        const sound = audio && { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const picture = video && { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" };
+        const ask = (constraints) => navigator.mediaDevices.getUserMedia(constraints);
+        try { media.stream = await ask({ audio: sound, video: picture }); } catch (problem) {
+          error = reason(problem);
+          // One missing device should not take the other one with it.
+          if (video && audio) {
+            try { media.stream = await ask({ audio: sound }); error = `Camera: ${error}`; } catch {
+              try { media.stream = await ask({ video: picture }); error = `Microphone: ${error}`; } catch { /* neither works */ }
+            }
+          }
+        }
+      }
+      return { camera: have("video"), microphone: have("audio"), error };
+    },
+    attach: (id) => {
+      const view = document.getElementById(id);
+      if (view && media.stream) { view.srcObject = media.stream; view.play().catch(() => {}); }
+    },
+    toggle: (kind, enabled) => { for (const track of media.stream?.getTracks() ?? []) if (track.kind === kind) track.enabled = enabled; },
+    closeMedia: () => {
+      for (const stream of [media.stream, media.screen]) for (const track of stream?.getTracks() ?? []) track.stop();
+      media.stream = media.screen = null;
+    },
+    shareScreen: async (bridge) => {
+      try { media.screen = await navigator.mediaDevices.getDisplayMedia({ video: true }); } catch { return post(bridge, "refused"); }
+      post(bridge, "started");
+      showPicture();
+      const [track] = media.screen.getVideoTracks();
+      const ended = new Promise((resolve) => { track.onended = resolve; });
+      await Promise.race([ended, until("screen", () => track.stop())]);
+      media.screen = null;
+      showPicture();
+      post(bridge, "ended");
+    },
+
+    /** Microphone level from 0 to 1, a few times a second. */
+    level: async (bridge) => {
+      if (!media.stream?.getAudioTracks().length) return;
+      const context = new AudioContext();
+      const analyser = context.createAnalyser();
+      context.createMediaStreamSource(media.stream).connect(analyser);
+      const samples = new Float32Array(analyser.fftSize);
+      const timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(samples);
+        const loudness = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
+        post(bridge, Math.min(1, loudness * 8));
+      }, 150);
+      await until("level", () => { clearInterval(timer); context.close(); });
+    },
+
+    /** The live voice conversation. */
+    voice: async (bridge, { url, token, worklet, language, hears }) => {
+      let quiet = false, ending = null, unhear = null;
+      const talk = speaker(language, (playing) => { link.send({ type: "playback", playing }); post(bridge, { type: "playback", playing }); });
+      const link = socket(url, token, {
+        status: (state, again) => post(bridge, { type: "connection", state, again: !!again }),
+        message: (message) => {
+          if (message instanceof ArrayBuffer) return talk.audio(message);
+          if (message.type === "speak") talk.say(message.text, message.has_audio);
+          if (message.type === "interrupt") talk.stop();
+          post(bridge, message);
+        },
+      });
+      const context = new AudioContext();
+      begin("voice", () => { ending?.(); unhear?.(); talk.stop(); link.close(); context.close(); });
+      if (media.stream?.getAudioTracks().length) {
+        if (hears) {
+          await context.audioWorklet.addModule(worklet);
+          const capture = new AudioWorkletNode(context, "capture", { numberOfOutputs: 0 });
+          capture.port.onmessage = ({ data }) => { if (!quiet) link.send(data); };
+          context.createMediaStreamSource(media.stream).connect(capture);
+          context.resume();
+        } else {
+          unhear = recognize(language, (content) => { if (!quiet) link.send({ type: "text", content }); }, () => { talk.stop(); link.send({ type: "interrupt" }); });
+          if (!unhear) post(bridge, { type: "unheard" });
+        }
+      }
+      await Promise.race([new Promise((resolve) => { ending = resolve; }), commands(bridge, (command) => {
+        if (command.mute !== undefined) quiet = command.mute;
+        else { talk.stop(); link.send(command); }
+      })]);
+    },
+
+    /** Records in separate files, so losing the connection loses at most one. */
+    record: async (bridge, { video, seconds }) => {
+      const type = recorderType(video ? ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"] : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
+      if (!type || !media.stream) return post(bridge, { error: "This browser cannot record." });
+      let on = true, recorder;
+      begin("record", () => { on = false; if (recorder?.state === "recording") recorder.stop(); });
+      const tracks = media.stream.getTracks().filter((track) => video || track.kind === "audio");
+      while (on && tracks.some((track) => track.readyState === "live")) {
+        const parts = [];
+        recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: type, videoBitsPerSecond: 600000, audioBitsPerSecond: 48000 });
+        recorder.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
+        const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+        recorder.start();
+        const timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, seconds * 1000);
+        await stopped;
+        clearTimeout(timer);
+        if (parts.length) post(bridge, { type, data: await base64(new Blob(parts)) });
+      }
+      post(bridge, { done: true });
+    },
+
+    /** The candidate's side of live observation: one connection per observer. */
+    broadcast: async (bridge, { url, token }) => {
+      let servers = [];
+      const count = () => post(bridge, { observers: peers.size });
+      const link = socket(url, token, {
+        status: () => {},
+        message: async (message) => {
+          if (message.type === "ready") servers = message.ice_servers;
+          if (message.type === "observer_joined") {
+            const connection = new RTCPeerConnection({ iceServers: servers });
+            const send = (data) => link.send({ peer: message.peer, data });
+            peers.set(message.peer, { connection, receive: peerSignals(connection, send) });
+            for (const track of media.stream?.getTracks() ?? []) connection.addTrack(track.kind === "video" ? picture() : track, media.stream);
+            await connection.setLocalDescription();
+            send({ description: connection.localDescription.toJSON() });
+            count();
+          }
+          if (message.type === "observer_left") {
+            peers.get(message.peer)?.connection.close();
+            peers.delete(message.peer);
+            count();
+          }
+          if (message.type === "signal") await peers.get(message.peer)?.receive(message.data);
+        },
+      });
+      await until("broadcast", () => { link.close(); for (const { connection } of peers.values()) connection.close(); peers.clear(); });
+    },
+    /** The observer's side. */
+    observe: async (bridge, { url, token, view }) => {
+      let connection, receive, servers = [];
+      const drop = () => { connection?.close(); connection = null; };
+      const link = socket(url, token, {
+        status: (state) => post(bridge, state),
+        message: async (message) => {
+          if (message.type === "ready") servers = message.ice_servers;
+          if (message.type === "candidate_online") post(bridge, "candidate_online");
+          if (message.type === "candidate_offline") { drop(); post(bridge, "candidate_offline"); }
+          if (message.type !== "signal") return;
+          if (message.data.description) {
+            drop();
+            connection = new RTCPeerConnection({ iceServers: servers });
+            receive = peerSignals(connection, (data) => link.send({ data }));
+            connection.ontrack = ({ streams }) => {
+              const player = document.getElementById(view);
+              if (player && player.srcObject !== streams[0]) { player.srcObject = streams[0]; player.play().catch(() => {}); }
+            };
+            connection.onconnectionstatechange = () => { if (connection) post(bridge, connection.connectionState); };
+          }
+          if (await receive?.(message.data) === "offer") {
+            await connection.setLocalDescription();
+            link.send({ data: { description: connection.localDescription.toJSON() } });
+          }
+        },
+      });
+      await until("observe", () => { drop(); link.close(); });
+    },
+
+    /** Reports what the browser can see. It cannot see intent. */
+    monitor: async (bridge, { fullscreen }) => {
+      const report = (kind, detail = "") => post(bridge, { kind, detail });
+      const listeners = new AbortController();
+      const on = (target, name, handler) => target?.addEventListener(name, handler, { signal: listeners.signal });
+      on(document, "visibilitychange", () => { if (document.hidden) report("page_hidden"); });
+      // Focus moving into the code editor's frame is not leaving the page.
+      on(window, "blur", () => setTimeout(() => { if (!document.hasFocus() && !document.hidden) report("focus_lost"); }, 200));
+      on(document, "paste", (event) => report("paste", `${event.clipboardData?.getData("text").length ?? 0} characters`));
+      on(window, "evalora-paste", (event) => report("paste", `${event.detail} characters in the code editor`));
+      if (fullscreen) on(document, "fullscreenchange", () => { if (!document.fullscreenElement) report("fullscreen_exit"); });
+      for (const track of media.stream?.getTracks() ?? []) on(track, "ended", () => report(track.kind === "video" ? "camera_off" : "microphone_off"));
+      await until("monitor", () => listeners.abort());
+    },
+    fullscreen: async () => { try { await document.documentElement.requestFullscreen(); return true; } catch { return false; } },
+    leaveFullscreen: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); },
+
+    /** Records one spoken answer. Sends the audio, or text when the browser recognizes speech itself. */
+    dictate: async (bridge, { language, hears }) => {
+      if (!hears) {
+        const words = [];
+        const end = recognize(language, (text) => { words.push(text); post(bridge, { heard: words.join(" ") }); }, () => {});
+        if (!end) return post(bridge, { error: "This browser has no speech recognition. Type your answer, or add a speech provider in Project Settings." });
+        begin("dictate", end);
+        await commands(bridge, () => true);
+        evalora.stop("dictate");
+        // The last words arrive shortly after recognition stops.
+        await evalora.wait(800);
+        return post(bridge, { text: words.join(" ") });
+      }
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch (problem) { return post(bridge, { error: reason(problem) }); }
+      const type = recorderType(["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
+      const parts = [];
+      const recorder = new MediaRecorder(stream, { mimeType: type });
+      recorder.ondataavailable = ({ data }) => parts.push(data);
+      const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+      const finish = () => { if (recorder.state === "recording") recorder.stop(); for (const track of stream.getTracks()) track.stop(); };
+      begin("dictate", finish);
+      recorder.start();
+      await commands(bridge, () => true);
+      finish();
+      await stopped;
+      post(bridge, { type, data: await base64(new Blob(parts)) });
+    },
+    /** Reads one text aloud. */
+    say: (text, language, data) => {
+      const talk = speaker(language, () => {});
+      begin("say", talk.stop);
+      talk.say(text, !!data);
+      if (data) talk.audio(bytes(data).buffer);
+    },
+
+    /** Monaco from a CDN, in a sandboxed frame that cannot reach this page or its tokens. */
+    editor: async (bridge, { id, base, code, language, dark }) => {
+      const holder = document.getElementById(id);
+      if (!holder) return;
+      const frame = document.createElement("iframe");
+      frame.sandbox = "allow-scripts";
+      frame.title = "Code editor";
+      frame.style.cssText = "width:100%;height:100%;border:0;display:block";
+      const start = JSON.stringify({ base, code, language, dark }).replaceAll("<", "\\u003c");
+      frame.srcdoc = `<!doctype html><html><body style="margin:0;height:100vh;background:${dark ? "#1e1e1e" : "#fff"}"><script src="${base}/loader.js"></scr` + `ipt><script>
+        const start = ${start};
+        self.MonacoEnvironment = { getWorkerUrl: () => URL.createObjectURL(new Blob(["self.MonacoEnvironment={baseUrl:'" + start.base.replace(/vs$/, "") + "'};importScripts('" + start.base + "/base/worker/workerMain.js');"], { type: "text/javascript" })) };
+        require.config({ paths: { vs: start.base } });
+        require(["vs/editor/editor.main"], () => {
+          const editor = monaco.editor.create(document.body, { value: start.code, language: start.language, theme: start.dark ? "vs-dark" : "vs", automaticLayout: true, minimap: { enabled: false }, fontSize: 14, scrollBeyondLastLine: false, padding: { top: 12 } });
+          let own = false;
+          editor.onDidChangeModelContent(() => { if (!own) parent.postMessage({ code: editor.getValue() }, "*"); });
+          editor.onDidPaste(({ range }) => parent.postMessage({ pasted: editor.getModel().getValueInRange(range).length }, "*"));
+          addEventListener("message", ({ data }) => {
+            if (data.language) monaco.editor.setModelLanguage(editor.getModel(), data.language);
+            if (data.code !== undefined && data.code !== editor.getValue()) { own = true; editor.setValue(data.code); own = false; }
+          });
+          parent.postMessage({ ready: true }, "*");
+        });
+      </scr` + `ipt></body></html>`;
+      const failed = setTimeout(() => { evalora.stop(id); post(bridge, { failed: true }); }, 12000);
+      const listen = ({ source, data }) => {
+        if (source !== frame.contentWindow) return;
+        if (data.ready) clearTimeout(failed);
+        if (typeof data.pasted === "number") window.dispatchEvent(new CustomEvent("evalora-paste", { detail: data.pasted }));
+        else post(bridge, data);
+      };
+      window.addEventListener("message", listen);
+      holder.replaceChildren(frame);
+      await Promise.race([
+        until(id, () => { clearTimeout(failed); window.removeEventListener("message", listen); frame.remove(); }),
+        commands(bridge, (message) => { frame.contentWindow?.postMessage(message, "*"); }),
+      ]);
+    },
+  };
+}

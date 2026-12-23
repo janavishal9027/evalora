@@ -1,0 +1,138 @@
+/* Evalora's design tokens and the few styles utilities cannot express.
+   Build: tailwindcss -i crates/ui/tailwind.css -o crates/ui/assets/app.css --minify */
+@import "tailwindcss" source(none);
+@source "./src/**/*.rs";
+
+:root {
+  color-scheme: dark;
+  --canvas: hsl(30 13% 10%);
+  --surface: hsl(40 24% 12%);
+  --raised: hsl(36 12% 17%);
+  --line: hsl(37 12% 21%);
+  --line-strong: hsl(37 12% 32%);
+  --ink: hsl(40 24% 90%);
+  --soft: hsl(41 10% 64%);
+  --accent: hsl(14 76% 68%);
+  --accent-strong: hsl(14 80% 74%);
+  --on-accent: hsl(14 57% 14%);
+  --tint: hsl(18 40% 18%);
+  --danger: hsl(0 91% 74%);
+  --danger-tint: hsl(0 40% 18%);
+  --good: hsl(152 48% 58%);
+  --good-tint: hsl(155 35% 14%);
+  --warn: hsl(38 85% 64%);
+  --warn-tint: hsl(38 45% 15%);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.35);
+  --series-1: #d9694a;
+  --series-2: #3d8fd1;
+  --series-3: #2f9e6e;
+  --series-4: #b7791f;
+  --series-5: #8b6fd6;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: hsl(40 15% 97%);
+  --surface: hsl(0 0% 100%);
+  --raised: hsl(45 22% 92%);
+  --line: hsl(41 16% 84%);
+  --line-strong: hsl(41 14% 68%);
+  --ink: hsl(30 8% 16%);
+  --soft: hsl(35 8% 38%);
+  --accent: hsl(14 52% 46%);
+  --accent-strong: hsl(14 56% 40%);
+  --on-accent: hsl(0 0% 100%);
+  --tint: hsl(16 60% 94%);
+  --danger: hsl(0 66% 44%);
+  --danger-tint: hsl(0 80% 96%);
+  --good: hsl(155 60% 27%);
+  --good-tint: hsl(150 45% 93%);
+  --warn: hsl(32 85% 33%);
+  --warn-tint: hsl(42 90% 92%);
+  --shadow: 0 1px 2px rgb(40 30 20 / 0.06), 0 12px 32px rgb(40 30 20 / 0.12);
+  --series-1: #c05a3c;
+  --series-2: #2f7fc1;
+  --series-3: #2a8c60;
+  --series-4: #b7791f;
+  --series-5: #7c5cc9;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
+  --color-tint: var(--tint);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+  --color-good: var(--good);
+  --color-good-tint: var(--good-tint);
+  --color-warn: var(--warn);
+  --color-warn-tint: var(--warn-tint);
+  --font-sans: "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --shadow-float: var(--shadow);
+  --animate-in: enter 140ms ease-out;
+  --animate-shimmer: shimmer 1.4s ease-in-out infinite;
+  --animate-wave: wave 1s ease-in-out infinite;
+
+  @keyframes enter {
+    from { opacity: 0; translate: 0 4px; }
+  }
+  @keyframes shimmer {
+    50% { opacity: 0.45; }
+  }
+  @keyframes wave {
+    50% { scale: 1 0.35; }
+  }
+}
+
+@layer base {
+  html, body { height: 100%; }
+  body { @apply bg-canvas font-sans text-sm text-ink antialiased; }
+  h1, h2, h3 { @apply font-display font-semibold tracking-tight; }
+  button, [role="button"], summary, select, label[for] { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: var(--accent); color: var(--on-accent); }
+  * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  dialog { @apply m-auto; }
+  dialog::backdrop { background: rgb(10 8 6 / 0.6); }
+}
+
+@layer components {
+  /* Text fields share one look, so inputs, selects and text areas line up. */
+  .control {
+    @apply w-full rounded-md border border-line bg-canvas px-3 py-2 text-ink transition-colors
+      placeholder:text-soft/70 hover:border-line-strong focus:border-accent focus:outline-none
+      aria-invalid:border-danger disabled:opacity-60;
+  }
+  .prose-text { @apply leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+@media print {
+  :root, [data-theme] {
+    --canvas: #fff; --surface: #fff; --raised: #f2f2f2; --line: #ccc; --ink: #111; --soft: #444;
+    --accent: #a8472b; --tint: #fbeee9; --good-tint: #fff; --warn-tint: #fff;
+  }
+  .no-print { display: none !important; }
+  html, body, main { height: auto !important; overflow: visible !important; }
+  section { break-inside: avoid; }
+}

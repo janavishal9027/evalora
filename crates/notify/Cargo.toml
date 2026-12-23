@@ -1,0 +1,18 @@
+[package]
+name = "evalora-notify"
+description = "Email providers and message templates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+lettre.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

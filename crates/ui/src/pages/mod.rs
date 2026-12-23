@@ -1,0 +1,40 @@
+//! One module per area of the application.
+
+mod account;
+mod answers;
+mod builder;
+mod candidates;
+mod dashboard;
+mod interview;
+mod interviews;
+mod live_room;
+mod new_interview;
+mod practice_room;
+mod practices;
+mod profile;
+mod projects;
+mod questions;
+mod session;
+mod sessions;
+mod settings;
+mod start;
+mod support;
+
+pub use account::*;
+pub use answers::AnswerBank;
+pub use candidates::CandidatePage;
+pub use dashboard::Dashboard;
+pub use interview::InterviewPage;
+pub use interviews::Interviews;
+pub use live_room::LiveRoom;
+pub use new_interview::NewInterview;
+pub use practice_room::PracticeRoom;
+pub use practices::Practices;
+pub use profile::Profile;
+pub use projects::Projects;
+pub use questions::Questions;
+pub use session::SessionPage;
+pub use sessions::Sessions;
+pub use settings::Settings;
+pub use start::{InvitedStart, PublicStart};
+pub use support::Support;

@@ -1,0 +1,15 @@
+[application]
+name = "evalora"
+
+[bundle]
+identifier = "io.github.janavishal9027.evalora"
+publisher = "Evalora"
+icon = ["icons/icon.png", "icons/icon.ico"]
+category = "Business"
+short_description = "AI-powered interview platform"
+long_description = "Intelligent Interviews. Smarter Evaluations."
+
+[bundle.windows]
+icon_path = "icons/icon.ico"
+# Fetches WebView2 only where it is missing. The default adds all of it, about 235 MB.
+webview_install_mode = { DownloadBootstrapper = { silent = true } }
