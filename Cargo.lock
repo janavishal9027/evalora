@@ -2333,9 +2333,9 @@ dependencies = [
 name = "evalora-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
- "bytes",
  "chrono",
  "evalora-ai",
  "evalora-code-runner",
@@ -2355,8 +2355,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.24",
  "tokio",
- "tokio-util",
- "tower",
+ "tokio-tungstenite",
  "tower-http 0.7.1",
  "tracing",
  "url",
@@ -2480,8 +2479,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "dotenvy",
  "evalora-api",
+ "evalora-code-runner",
  "evalora-database",
+ "evalora-notify",
+ "evalora-security",
+ "evalora-storage",
+ "reqwest 0.13.5",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
