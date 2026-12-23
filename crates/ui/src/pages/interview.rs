@@ -285,7 +285,7 @@ pub fn InvitationRow(
             }
             if may_manage && unused {
                 div { class: "flex",
-                    if !expired {
+                    if !expired && !invitation.link.is_empty() {
                         Button { look: Look::Quiet, icon: Icon::Link, label: "Copy personal link", onclick: move |_| app.copy(link.clone(), "Personal link") }
                     }
                     Button {

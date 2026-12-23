@@ -65,6 +65,7 @@ pub struct CandidateInvitation {
     pub candidate_email: String,
     pub status: InvitationStatus,
     pub session_id: Option<Uuid>,
+    /// The personal link. Empty if it was made with an encryption key the server no longer has.
     pub link: String,
     pub expires_at: DateTime<Utc>,
     pub emailed_at: Option<DateTime<Utc>>,

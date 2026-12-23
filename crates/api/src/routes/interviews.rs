@@ -244,14 +244,24 @@ impl AppState {
     /// readable for whoever manages the interview.
     const INVITATION: &'static str = "invitation";
 
-    pub(crate) fn invitation_link(&self, sealed: &[u8]) -> ApiResult<String> {
-        let token = self.services().cipher.decrypt(sealed, Self::INVITATION).map_err(ApiError::internal)?;
-        Ok(self.link(&format!("/invite/{token}")))
+    /// `None` for links sealed with an earlier `ENCRYPTION_KEY`.
+    pub(crate) fn invitation_link(&self, sealed: &[u8]) -> Option<String> {
+        match self.services().cipher.decrypt(sealed, Self::INVITATION) {
+            Ok(token) => Some(self.link(&format!("/invite/{token}"))),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read an invitation link. Has ENCRYPTION_KEY changed?");
+                None
+            }
+        }
     }
 
-    pub(super) fn open_invitations(&self, rows: Vec<InvitationRow>) -> ApiResult<Vec<CandidateInvitation>> {
+    /// Unreadable links are left empty, so the invitation can still be withdrawn.
+    pub(super) fn open_invitations(&self, rows: Vec<InvitationRow>) -> Vec<CandidateInvitation> {
         rows.into_iter()
-            .map(|row| Ok(CandidateInvitation { link: self.invitation_link(&row.token_cipher)?, ..row.data }))
+            .map(|row| CandidateInvitation {
+                link: self.invitation_link(&row.token_cipher).unwrap_or_default(),
+                ..row.data
+            })
             .collect()
     }
 }
@@ -262,7 +272,7 @@ async fn invitations(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<CandidateInvitation>>> {
     state.require(&actor, On::Interview(id), Permission::ViewCandidates).await?;
-    Ok(Json(state.open_invitations(state.db().interview_invitations(id).await?)?))
+    Ok(Json(state.open_invitations(state.db().interview_invitations(id).await?)))
 }
 
 async fn invite(
@@ -310,7 +320,7 @@ async fn invite(
     }
     state.db().invite_candidates(id, actor.user_id, &invitations).await?;
     state.audit(&actor, Some(access.organization_id), "candidates.invited", ("interview", Some(id))).await;
-    Ok(Json(state.open_invitations(state.db().interview_invitations(id).await?)?))
+    Ok(Json(state.open_invitations(state.db().interview_invitations(id).await?)))
 }
 
 async fn resend(
@@ -325,8 +335,10 @@ async fn resend(
         None
     } else {
         let organization = state.db().organization_name(access.organization_id).await?;
-        let (link, expires) =
-            (state.invitation_link(&row.token_cipher)?, expires_at.format("%e %B %Y").to_string());
+        let link = state.invitation_link(&row.token_cipher).ok_or_else(|| {
+            ApiError::Conflict("This link can't be read any more. Withdraw it and invite them again.".into())
+        })?;
+        let expires = expires_at.format("%e %B %Y").to_string();
         let data = &row.data;
         let email = evalora_notify::templates::interview_invitation(
             &data.candidate_name,
@@ -338,7 +350,7 @@ async fn resend(
         Some(mail(&data.candidate_email, email))
     };
     state.db().resend_invitation(id, expires_at, message.as_ref()).await?;
-    let mut rows = state.open_invitations(vec![state.db().invitation(id).await?])?;
+    let mut rows = state.open_invitations(vec![state.db().invitation(id).await?]);
     rows.pop().map(Json).ok_or(ApiError::NotFound)
 }
 

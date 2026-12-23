@@ -83,7 +83,7 @@ async fn list(
 
 async fn find(state: &AppState, actor: &Actor, org: Uuid, id: Uuid) -> ApiResult<Json<Candidate>> {
     let scope = scope(actor, org, Permission::ViewCandidates);
-    let invitations = state.open_invitations(state.db().candidate_invitations(id, scope).await?)?;
+    let invitations = state.open_invitations(state.db().candidate_invitations(id, scope).await?);
     Ok(Json(Candidate { invitations, ..state.db().candidate(id).await? }))
 }
 

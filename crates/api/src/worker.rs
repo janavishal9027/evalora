@@ -72,7 +72,7 @@ async fn send_mail(state: &AppState) -> ApiResult<()> {
 
 async fn send_reminders(state: &AppState) -> ApiResult<()> {
     for due in state.db().due_reminders(50).await? {
-        let link = state.invitation_link(&due.token_cipher)?;
+        let Some(link) = state.invitation_link(&due.token_cipher) else { continue };
         let expires = due.expires_at.format("%e %B %Y").to_string();
         let email = evalora_notify::templates::interview_reminder(
             &due.candidate_name,
