@@ -14,9 +14,11 @@ mod worker;
 
 use std::time::Duration;
 
-use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::{Router, middleware};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::cors::CorsLayer;
@@ -40,6 +42,20 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     font-src 'self' data: https://cdn.jsdelivr.net; img-src 'self' data: blob:; media-src 'self' blob:; \
     worker-src 'self' blob:; connect-src 'self' ws: wss: https://cdn.jsdelivr.net; \
     frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+
+/// Names in `/assets` contain a hash of the content, so those files never change.
+/// Browsers check everything else again, or a page could outlive its files.
+async fn cache_rules(request: Request, next: Next) -> Response {
+    let hashed = request.uri().path().starts_with("/assets/");
+    let mut response = next.run(request).await;
+    let rule = if hashed && response.status().is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    response.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static(rule));
+    response
+}
 
 pub fn router(state: AppState) -> Router {
     let config = state.config();
@@ -75,6 +91,7 @@ pub fn router(state: AppState) -> Router {
             let files = ServeDir::new(directory.join(folder)).precompressed_br();
             app = app.nest_service(&format!("/{folder}"), files);
         }
+        app = app.layer(middleware::from_fn(cache_rules));
     }
     for (name, value) in security {
         app = app.layer(SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value)));
@@ -95,7 +112,7 @@ pub fn router(state: AppState) -> Router {
         .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(300)))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &axum::extract::Request| {
+                .make_span_with(|request: &Request| {
                     let id =
                         request.headers().get("x-request-id").and_then(|v| v.to_str().ok()).unwrap_or("");
                     // Only the path: query strings can hold one-time tokens.

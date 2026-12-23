@@ -207,6 +207,34 @@ async fn provider_keys_are_encrypted_and_never_returned(pool: PgPool) {
     assert_eq!(result["ok"], true, "{result}");
 }
 
+/// What is left after `ENCRYPTION_KEY` changes.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn an_unreadable_invitation_can_still_be_withdrawn(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let interview = app.interview(&ana, json!([question("Why?")]), json!({})).await;
+    let path = format!("/interviews/{}/invitations", interview["id"].as_str().unwrap());
+    for name in ["Noor", "Sam"] {
+        let candidate = json!({ "name": name, "email": format!("{name}@example.com") });
+        let candidate = app.post(&format!("/orgs/{}/candidates", ana.org), &ana.token, candidate).await;
+        let invite = json!({ "candidate_ids": [candidate["id"]], "expires_in_days": 7, "send_email": false });
+        app.post(&path, &ana.token, invite).await;
+    }
+    let broken = "UPDATE candidate_invitations SET token_cipher = 'unreadable'::bytea
+                  WHERE candidate_id = (SELECT id FROM candidates WHERE name = 'Noor')";
+    sqlx::query(broken).execute(&app.pool).await.unwrap();
+
+    let invitations = app.get(&path, &ana.token).await;
+    let of = |name: &str| {
+        invitations.as_array().unwrap().iter().find(|row| row["candidate_name"] == name).unwrap().clone()
+    };
+    assert!(of("Sam")["link"].as_str().unwrap().contains("/invite/"));
+    assert_eq!(of("Noor")["link"], "");
+    let one = format!("/invitations/{}", of("Noor")["id"].as_str().unwrap());
+    assert_eq!(app.status(Method::POST, &format!("{one}/resend"), &ana.token, Value::Null).await, 409);
+    assert_eq!(app.status(Method::DELETE, &one, &ana.token, Value::Null).await, 204);
+}
+
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
 async fn providers_cannot_reach_internal_addresses(pool: PgPool) {
     let app = App::start_with(pool, |config, _| config.allow_private_ai_hosts = false).await;
@@ -248,6 +276,28 @@ async fn uploads_imports_and_headers(pool: PgPool) {
     assert_eq!((status.as_u16(), &body["error"]["code"]), (404, &json!("not_found")));
     let (status, body) = app.call(Method::POST, "/orgs", &ana.token, json!({ "name": 5 })).await;
     assert_eq!((status.as_u16(), &body["error"]["code"]), (400, &json!("bad_request")));
+}
+
+/// An old page must not outlive the files it asks for.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn only_hashed_files_are_cached(pool: PgPool) {
+    let folder = std::env::temp_dir().join(format!("evalora-test-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("index.html"), "<title>Evalora</title>").unwrap();
+    std::fs::write(folder.join("assets/app-dxh1.css"), "body{}").unwrap();
+    let app = App::start_with(pool, |config, _| config.static_dir = Some(folder.clone())).await;
+    let expected = [
+        ("/", 200, "no-cache"),
+        ("/interviews", 200, "no-cache"),
+        ("/assets/app-dxh1.css", 200, "public, max-age=31536000, immutable"),
+        ("/assets/app-dxh0.css", 404, "no-cache"),
+        ("/api/v1/auth/options", 200, "no-store"),
+    ];
+    for (path, status, rule) in expected {
+        let response = app.http.get(format!("{}{path}", app.url)).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), status, "{path}");
+        assert_eq!(response.headers()["cache-control"], rule, "{path}");
+    }
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
