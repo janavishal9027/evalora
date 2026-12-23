@@ -89,3 +89,5 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+# `wasm-bindgen` reads a custom section that stripping would remove.
+strip = false
