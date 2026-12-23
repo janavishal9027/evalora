@@ -53,3 +53,18 @@ erDiagram
 - **Tenancy**: every organization-owned row carries `organization_id`, and repository queries filter on it. A composite foreign key stops an interview from pointing at another organization's project.
 - **Secrets**: tokens and API keys are stored as SHA-256 hashes of high-entropy random values. Values that must be read back (provider keys, invitation links) are encrypted with AES-256-GCM.
 - **Deleting a user** removes their practice history, answers and credentials, but keeps organization records they created.
+
+## Invitation statuses
+
+| Status | Set when |
+|---|---|
+| `invited` | The invitation is created |
+| `not_started` | The candidate opens the link |
+| `in_progress` | The interview starts |
+| `completed` | The interview ends |
+| `reviewed`, `rejected` | A person records a decision on the report |
+
+## History
+
+- **Editing an interview** never changes past transcripts. Questions that were already answered are marked with `removed_at` instead of being deleted, so old transcripts and reports keep their questions.
+- **Access** in lists comes from the function `project_roles(organization, viewer)`. It is the SQL form of `project_role` in `evalora-domain`, and a test checks that both agree.

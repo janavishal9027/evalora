@@ -1,0 +1,64 @@
+# Evalora
+
+**Intelligent Interviews. Smarter Evaluations.**
+
+Evalora is an AI interview platform written in Rust. A hiring team describes an interview and shares a link. An AI interviewer runs the conversation by chat, voice or video, asks follow-up questions, and writes a report that quotes the candidate's own words. A person makes the decision. Anyone can also practise with the same interviews and get coaching.
+
+You host it yourself and connect your own AI provider. There are no plans, credits or limits on use.
+
+![Dashboard with totals and daily charts](docs/images/dashboard.png)
+
+| Interview with a whiteboard question | Report |
+|---|---|
+| ![A system design question with a drawing and the conversation beside it](docs/images/interview.png) | ![A report with an overall score and a notice that an AI wrote it](docs/images/report.png) |
+
+*The pictures come from the automated tests, which use a stand-in AI provider.*
+
+## Features
+
+- **Interviews** from a description, a template or a blank page, with eight question types, follow-up depth, scoring criteria and a question library.
+- **Candidates** added by hand, from CSV or Excel files, or from a PDF resume, and invited with personal links that expire.
+- **Live interviews** by chat, voice or video that survive a lost connection, with a code editor, a whiteboard and optional recording. Team members can watch a video interview live.
+- **Reports** with scores for each question and criterion, checked quotes, strengths and gaps. They never replace a person's decision.
+- **Practice** with coaching, sample answers, score history and a personal answer bank.
+- **Teams** with projects, five roles, an audit log and a [REST API](docs/api/README.md).
+- **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
+- **Integrity signals** such as leaving the page or pasting. Candidates agree to them first, and they are shown as signals, not as proof of cheating.
+
+The same application runs in the browser, on Windows and on Android. The Android version has not been built or tested yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
+
+## Start with Docker
+
+You need Docker with Compose.
+
+```sh
+git clone https://github.com/janavishal9027/evalora.git
+cd evalora
+cp .env.example .env
+```
+
+Fill in `JWT_SECRET`, `ENCRYPTION_KEY` and `POSTGRES_PASSWORD` in `.env`. The comments there say how to generate them. Then:
+
+```sh
+docker compose up --build --detach
+```
+
+Open <http://localhost:8080>, create an account, and add an AI provider under **Project Settings → AI providers**.
+
+To run it without Docker, or to change the code, see [Development](docs/development.md).
+
+## Documentation
+
+| Document | For |
+|---|---|
+| [Requirements](docs/requirements.md) | What Evalora does, for whom, and its known limits |
+| [Architecture](docs/architecture/README.md) | How it is built, and why |
+| [Database](docs/database/README.md) | Tables and conventions |
+| [API](docs/api/README.md) | Using Evalora from your own programs |
+| [Development](docs/development.md) | Running, testing and changing the code |
+| [Deployment](docs/deployment/README.md) | Running it for others: HTTPS, code sandbox, backups, installers |
+| [Roadmap](docs/roadmap.md) | What is done, checked and still open |
+
+## Licence
+
+[MIT](LICENSE). Evalora is a Rust rewrite of the workflows in [Aural](https://github.com/1146345502/aural-oss), and adapts its visual style, templates and some prompt text under the same licence. [NOTICE](NOTICE) has the details, along with the licences for icons and fonts.

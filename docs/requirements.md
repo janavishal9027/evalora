@@ -100,3 +100,6 @@ The same `/api/v1` REST API the clients use, authenticated by organization API k
 - Browser-based monitoring cannot detect a second device, a virtual machine or another person in the room.
 - Speech recognition quality, voices and languages depend on the configured provider.
 - AI scores are assistance for a human reviewer, not hiring decisions.
+- Google and GitHub sign-in work in the web app only.
+
+What is finished, and how each part was checked, is in the [roadmap](roadmap.md).
