@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  DX_VERSION: 0.7.12
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --package evalora-ui --package evalora-web --target wasm32-unknown-unknown -- -D warnings
+      - name: The generated stylesheet is up to date
+        run: |
+          curl -fsSL -o tailwindcss https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64
+          chmod +x tailwindcss
+          ./tailwindcss --input crates/ui/tailwind.css --output crates/ui/assets/app.css --minify
+          git diff --exit-code crates/ui/assets/app.css
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: evalora
+          POSTGRES_PASSWORD: evalora
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready --username=evalora"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://evalora:evalora@localhost:5432/evalora
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo test --locked --package evalora-ui
+      - name: Install the Dioxus CLI
+        run: |
+          name=dx-x86_64-unknown-linux-gnu
+          release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$release/$name.tar.gz" -O "$release/$name.sha256"
+          sha256sum --check --ignore-missing $name.sha256
+          mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build the web app
+        run: dx build --web --release --package evalora-web
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      - name: Browser tests
+        run: cargo test --locked --package evalora-api --test browser -- --ignored --test-threads=2
+        env:
+          EVALORA_WEB_DIR: ${{ github.workspace }}/target/dx/evalora-web/release/web/public
+          EVALORA_SHOTS: ${{ runner.temp }}/screenshots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The Compose setup starts and answers
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "JWT_SECRET=$(openssl rand -base64 48)"
+            echo "ENCRYPTION_KEY=$(openssl rand -base64 32)"
+          } > .env
+          docker compose up --build --detach --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8080/readyz
+          curl -fsS http://127.0.0.1:8080/ | grep -q "<title>Evalora</title>"
+      - if: failure()
+        run: docker compose logs
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Dioxus CLI
+        shell: bash
+        run: |
+          name=dx-x86_64-pc-windows-msvc
+          release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$release/$name.zip" -O "$release/$name.sha256"
+          sha256sum --check --ignore-missing $name.sha256
+          mkdir -p bin && 7z x -obin $name.zip && cygpath -w "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build the installer
+        shell: bash
+        run: dx bundle --desktop --release --package evalora-desktop --package-types nsis --out-dir "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: evalora-windows
+          path: dist
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-linux-android
+      - name: Install the Dioxus CLI
+        run: |
+          name=dx-x86_64-unknown-linux-gnu
+          release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$release/$name.tar.gz" -O "$release/$name.sha256"
+          sha256sum --check --ignore-missing $name.sha256
+          mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The runner image has the Android SDK and NDK.
+      - name: Build the app
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          dx build --android --package evalora-mobile --target aarch64-linux-android
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      - uses: actions/upload-artifact@v7
+        with:
+          name: evalora-android-debug
+          path: target/dx/evalora/**/*.apk
+          if-no-files-found: error
