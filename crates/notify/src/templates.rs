@@ -103,6 +103,10 @@ pub fn interview_reminder(
     )
 }
 
+pub fn support_request(name: &str, email: &str, topic: &str, message: &str) -> Email {
+    build(format!("Support: {topic}"), &[format!("From {name} ({email}):"), message.to_owned()], None)
+}
+
 pub fn interview_completed(candidate: &str, interview: &str, link: &str) -> Email {
     build(
         format!("{candidate} finished {interview}"),

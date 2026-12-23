@@ -45,6 +45,8 @@ pub struct Config {
     pub trust_proxy: bool,
     pub ice_servers: Vec<IceServer>,
     pub static_dir: Option<PathBuf>,
+    /// Receives messages from the Support page. They are stored either way.
+    pub support_email: Option<String>,
 }
 
 pub struct Services {

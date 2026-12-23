@@ -116,27 +116,35 @@ pub struct App {
     pub pool: PgPool,
 }
 
-async fn serve(app: Router) -> String {
+async fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    // `localhost` is a secure context in browsers, like HTTPS.
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    (listener, url)
+}
+
+fn serve(listener: TcpListener, app: Router) {
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-    format!("http://{address}")
 }
 
 impl App {
     pub async fn start(pool: PgPool) -> Self {
-        Self::start_with(pool, |_| {}).await
+        Self::start_with(pool, |_, _| {}).await
     }
 
-    pub async fn start_with(pool: PgPool, adjust: impl FnOnce(&mut Config)) -> Self {
+    /// `adjust` receives the configuration and the address the server will have.
+    pub async fn start_with(pool: PgPool, adjust: impl FnOnce(&mut Config, &str)) -> Self {
         let prompts = Arc::<Mutex<Vec<Value>>>::default();
         let provider = Router::new()
             .route("/v1/chat/completions", post(chat))
             .route("/v1/audio/transcriptions", post(transcribe))
             .route("/v1/audio/speech", post(speak))
             .with_state(prompts.clone());
-        let provider_url = format!("{}/v1", serve(provider).await);
+        let (listener, provider_url) = listen().await;
+        serve(listener, provider);
+        let provider_url = format!("{provider_url}/v1");
+        let (listener, url) = listen().await;
         let inbox = Arc::new(Inbox::default());
         let folder = std::env::temp_dir().join(format!("evalora-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -148,9 +156,10 @@ impl App {
             allow_private_ai_hosts: true,
             trust_proxy: false,
             ice_servers: Vec::new(),
+            support_email: Some("help@evalora.test".into()),
             static_dir: None,
         };
-        adjust(&mut config);
+        adjust(&mut config, &url);
         let services = Services {
             db: Db::from_pool(pool.clone()),
             storage: Storage::local(&folder).unwrap(),
@@ -161,7 +170,7 @@ impl App {
             cipher: Cipher::from_base64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=").unwrap(),
         };
         let state = AppState::new(config, services).unwrap();
-        let url = serve(evalora_api::router(state.clone())).await;
+        serve(listener, evalora_api::router(state.clone()));
         let http = Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
         Self { url, provider_url, state, inbox, prompts, http, pool }
     }

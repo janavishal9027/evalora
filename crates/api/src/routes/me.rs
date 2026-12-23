@@ -132,5 +132,11 @@ async fn support(
     state.limit(Bucket::Credentials, &actor.user_id.to_string())?;
     input.validate()?;
     state.db().create_support_ticket(actor.user_id, &input).await?;
+    if let Some(address) = &state.0.config.support_email {
+        let me = state.db().me(actor.user_id).await?.ok_or(ApiError::Unauthorized)?;
+        let message =
+            evalora_notify::templates::support_request(&me.name, &me.email, &input.topic, &input.message);
+        state.db().queue_mail(&crate::worker::mail(address, message)).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

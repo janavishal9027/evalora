@@ -76,6 +76,7 @@ pub fn load() -> anyhow::Result<Settings> {
             trust_proxy: parsed("TRUST_PROXY", false)?,
             ice_servers,
             static_dir,
+            support_email: text("SUPPORT_EMAIL"),
         },
     })
 }

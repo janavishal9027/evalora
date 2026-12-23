@@ -209,7 +209,7 @@ async fn provider_keys_are_encrypted_and_never_returned(pool: PgPool) {
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
 async fn providers_cannot_reach_internal_addresses(pool: PgPool) {
-    let app = App::start_with(pool, |config| config.allow_private_ai_hosts = false).await;
+    let app = App::start_with(pool, |config, _| config.allow_private_ai_hosts = false).await;
     let ana = app.register("Ana").await;
     let path = format!("/orgs/{}/ai-providers", ana.org);
     let provider = |url: &str| json!({ "name": "X", "kind": "openai_compatible", "base_url": url, "chat_model": "m", "is_enabled": true });
