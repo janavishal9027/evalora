@@ -12,6 +12,7 @@
 
 mod support;
 
+use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -200,6 +201,10 @@ impl Tab {
 }
 
 async fn start(pool: PgPool) -> (App, Browser) {
+    start_with(pool, &[]).await
+}
+
+async fn start_with(pool: PgPool, arguments: &[&str]) -> (App, Browser) {
     let folder = PathBuf::from(std::env::var("EVALORA_WEB_DIR").expect("EVALORA_WEB_DIR is not set"));
     let folder = std::env::current_dir().unwrap().join("../..").join(folder);
     let app = App::start_with(pool, |config, url| {
@@ -218,6 +223,7 @@ async fn start(pool: PgPool) -> (App, Browser) {
             "mute-audio",
             "lang=en-US",
         ])
+        .args(arguments.iter().copied())
         .build()
         .unwrap();
     let (browser, mut handler) = Browser::launch(config).await.unwrap();
@@ -458,6 +464,55 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     tab.until("playback", "[...document.querySelectorAll('video')].some((v) => v.currentTime > 0)").await;
     tab.shot("25-recording").await;
     finish(vec![tab, candidate], browser).await;
+}
+
+/// What Chrome's fake microphone hears, over and over: two seconds of something
+/// like a voice, and enough quiet around it to end an answer.
+fn spoken_answer() -> PathBuf {
+    let rate = evalora_voice_engine::SAMPLE_RATE;
+    let sample = |i: u32| {
+        let time = i as f32 / rate as f32;
+        if !(2.0..4.0).contains(&time) {
+            return 0;
+        }
+        let voice: f32 = (1..=12).map(|n| (time * 140.0 * n as f32 * TAU).sin() / n as f32).sum();
+        let syllables = 0.6 + 0.4 * (time * 4.0 * TAU).sin();
+        (voice * syllables * 9000.0) as i16
+    };
+    let samples: Vec<i16> = (0..rate * 8).map(sample).collect();
+    let file = std::env::temp_dir().join(format!("evalora-test-{}.wav", uuid::Uuid::now_v7()));
+    std::fs::write(&file, evalora_voice_engine::to_wav(&samples, rate)).unwrap();
+    file
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs a browser and a web build"]
+async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
+    let microphone = format!("use-file-for-fake-audio-capture={}", spoken_answer().display());
+    let (app, browser) = start_with(pool, &[microphone.as_str()]).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+    let questions = json!([question("Describe a consumer you built."), question("What would you change?")]);
+    let interview = app.interview(&ana, questions, json!({})).await;
+
+    let link = format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap());
+    let candidate = Tab::open(&browser, &link).await;
+    candidate.fill("Your name", "Cam").await;
+    candidate.click("Voice").await;
+    candidate.click("Start interview").await;
+    candidate.see("Microphone: ready").await;
+    candidate.click("Join interview").await;
+    candidate.see("Describe a consumer you built.").await;
+    // Nothing is typed or clicked from here on.
+    candidate.see("I committed offsets manually.").await;
+    candidate.see("What would you change?").await;
+    candidate.shot("26-voice").await;
+
+    let sessions = app.get(&format!("/orgs/{}/sessions", ana.org), &ana.token).await;
+    let path = format!("/sessions/{}", sessions["items"][0]["id"].as_str().unwrap());
+    let messages = app.get(&path, &ana.token).await["messages"].clone();
+    assert!(messages.as_array().unwrap().iter().any(|m| m["source"] == "voice"), "{messages}");
+    finish(vec![candidate], browser).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]

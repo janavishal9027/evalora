@@ -101,8 +101,10 @@ async fn transcribe(_: Request) -> Json<Value> {
     Json(json!({ "text": "I committed offsets manually." }))
 }
 
+/// Half a second of a quiet tone that browsers can play.
 async fn speak(_: Request) -> impl IntoResponse {
-    ([("content-type", "audio/mpeg")], "ID3-audio")
+    let tone: Vec<i16> = (0..8_000).map(|i| ((i as f32 * 0.15).sin() * 2000.0) as i16).collect();
+    ([("content-type", "audio/wav")], evalora_voice_engine::to_wav(&tone, evalora_voice_engine::SAMPLE_RATE))
 }
 
 pub struct App {

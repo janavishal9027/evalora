@@ -277,7 +277,7 @@ async fn a_spoken_conversation(pool: PgPool) {
     let (state, before) = until(&mut socket, "state").await;
     assert_eq!(state["session"]["phase"], "asking");
     assert!(
-        before.iter().any(|m| matches!(m, Message::Binary(b) if b.as_ref() == b"ID3-audio")),
+        before.iter().any(|m| matches!(m, Message::Binary(b) if b.starts_with(b"RIFF"))),
         "greeting is spoken"
     );
 
