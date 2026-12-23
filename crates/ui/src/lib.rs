@@ -14,7 +14,8 @@ use crate::components::Toasts;
 use crate::route::Route;
 use crate::state::App;
 
-const STYLES: Asset = asset!("/assets/app.css");
+/// Also written into the web page itself, so a browser draws nothing before it is styled.
+const STYLES: Asset = asset!("/assets/app.css", AssetOptions::css().with_static_head(true));
 const INTER: Asset = asset!("/assets/fonts/inter.woff2");
 const SPACE_GROTESK: Asset = asset!("/assets/fonts/space-grotesk.woff2");
 

@@ -142,6 +142,7 @@ Dioxus renders through a WebView on Windows and Android, so the same small JavaS
 | Sign-out takes effect at once | Every request checks that the device is still signed in, instead of waiting for the access token to expire |
 | Refresh-token families | Replaying a used token revokes the whole family |
 | Email outbox table | An SMTP outage delays mail instead of losing it |
+| The stylesheet is in the web page itself, not only added by the app | Otherwise the first screen can appear unstyled, then jump and make a click miss |
 | Code runs only in an external sandbox | Untrusted code never shares a process, filesystem or network with the server |
 | No Redis | A single server needs none. Rate limits and live rooms are in-process; `docs/deployment` covers what changes when scaling out |
 
