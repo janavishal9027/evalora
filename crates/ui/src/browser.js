@@ -24,6 +24,22 @@ if (!window.evalora) {
     reader.readAsDataURL(blob);
   });
   const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  /** A recording as 16 kHz mono WAV, the one format that every speech model reads. */
+  const wav = async (recording) => {
+    const rate = 16000;
+    const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await recording.arrayBuffer());
+    const samples = sound.getChannelData(0);
+    const size = samples.length * 2;
+    const view = new DataView(new ArrayBuffer(44 + size));
+    const text = (at, word) => [...word].forEach((letter, i) => view.setUint8(at + i, letter.charCodeAt(0)));
+    text(0, "RIFF"); view.setUint32(4, 36 + size, true); text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, "data"); view.setUint32(40, size, true);
+    samples.forEach((sample, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 32767, true));
+    return new Blob([view], { type: "audio/wav" });
+  };
   const reason = (error) => ({
     NotAllowedError: "Access was blocked. Allow it for Evalora in the system's privacy settings, then try again.",
     NotFoundError: "No device was found. Connect one and try again.",
@@ -449,7 +465,9 @@ if (!window.evalora) {
       await commands(bridge, () => true);
       finish();
       await stopped;
-      post(bridge, { type, data: await base64(new Blob(parts)) });
+      const recorded = new Blob(parts, { type });
+      const sound = await wav(recorded).catch(() => recorded);
+      post(bridge, { type: sound.type, data: await base64(sound) });
     },
     /** Reads one text aloud. */
     say: (text, language, data) => {

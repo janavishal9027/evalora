@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -97,8 +98,12 @@ async fn chat(State(seen): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value
         .into_response()
 }
 
-async fn transcribe(_: Request) -> Json<Value> {
-    Json(json!({ "text": "I committed offsets manually." }))
+/// Takes WAV only, like the pickiest speech servers.
+async fn transcribe(form: Bytes) -> Response {
+    if !form.windows(8).any(|bytes| bytes == b"WAVEfmt ") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    Json(json!({ "text": "I committed offsets manually." })).into_response()
 }
 
 /// Half a second of a quiet tone that browsers can play.

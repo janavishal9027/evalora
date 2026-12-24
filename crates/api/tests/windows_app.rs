@@ -781,6 +781,20 @@ async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
     let messages = app.get(&path, &ana.token).await["messages"].clone();
     assert!(messages.as_array().unwrap().iter().any(|m| m["source"] == "voice"), "{messages}");
     finish(vec![candidate]).await;
+
+    // A practice answer can be spoken too.
+    let practice = json!({ "interview_id": interview["id"], "channel": "voice" });
+    app.post("/practice-sessions", &ana.token, practice).await;
+    let tab = Tab::open_with(&app.url, &[&microphone]).await;
+    sign_in(&tab, &ana.email).await;
+    tab.click("Practices").await;
+    tab.click("Backend").await;
+    tab.click("Record").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tab.click("Stop recording").await;
+    let answer = "__find('field', 'Your answer')?.value === 'I committed offsets manually.'";
+    tab.until("the spoken answer", answer).await;
+    finish(vec![tab]).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
