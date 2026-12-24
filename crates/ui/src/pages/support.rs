@@ -10,7 +10,7 @@ use crate::state::{use_action, use_app};
 const ANSWERS: &[(&str, &str)] = &[
     (
         "How do I connect an AI provider?",
-        "Open Project Settings, then AI providers. Add your own key for OpenAI, Google Gemini, Anthropic Claude or OpenRouter, or the address of an Ollama or OpenAI-compatible server. Keys are encrypted and never shown again. Your provider bills you directly, and Evalora adds no quotas of its own.",
+        "Open Project Settings, then AI providers. Add your own key for OpenAI, Google Gemini, Anthropic Claude, OpenRouter or Hugging Face, or the address of an Ollama or OpenAI-compatible server. Keys are encrypted and never shown again. Your provider bills you directly, and Evalora adds no quotas of its own.",
     ),
     (
         "What works without an AI provider?",

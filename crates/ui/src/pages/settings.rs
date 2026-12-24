@@ -646,9 +646,24 @@ fn ProviderForm(
     let has_speech = !matches!(value.kind, ProviderKind::Claude | ProviderKind::Gemini);
     let example = match value.kind {
         ProviderKind::Claude => "claude-opus-5-6",
-        ProviderKind::OpenRouter => "vendor/model",
+        ProviderKind::OpenRouter => "vendor/model:free",
+        ProviderKind::HuggingFace => "vendor/model",
         ProviderKind::Ollama => "The name shown by: ollama list",
         _ => "The model name from your provider",
+    };
+    let (hears, speaks, voice) = match value.kind {
+        ProviderKind::OpenRouter => ("vendor/model:free", "vendor/model:free", "A voice of that model"),
+        ProviderKind::HuggingFace => ("openai/whisper-large-v3", "hexgrad/Kokoro-82M", "af_heart"),
+        _ => ("whisper-1", "tts-1", "alloy"),
+    };
+    let about = match value.kind {
+        ProviderKind::OpenRouter => {
+            "Copy model IDs from openrouter.ai/models. The ones ending in :free cost nothing, up to a number of requests a day that OpenRouter sets."
+        }
+        ProviderKind::HuggingFace => {
+            "Use a token that may call Inference Providers, and model IDs from huggingface.co/models. Hugging Face needs credit on your account."
+        }
+        _ => "",
     };
     rsx! {
         Dialog { title: if id.is_some() { "Edit provider" } else { "Add provider" }, wide: true, onclose,
@@ -679,6 +694,9 @@ fn ProviderForm(
                     }
                     TextInput { label: "Name", required: true, error: action.field("name"), value: value.name, oninput: move |text| form.write().name = text }
                 }
+                if !about.is_empty() {
+                    p { class: "text-sm text-soft", "{about}" }
+                }
                 if has_address {
                     TextInput {
                         label: "Address", placeholder: if value.kind == ProviderKind::Ollama { "http://localhost:11434" } else { "https://api.example.com/v1" },
@@ -698,9 +716,9 @@ fn ProviderForm(
                 if has_speech {
                     fieldset { class: "grid gap-4 rounded-md border border-line p-4 md:grid-cols-3",
                         legend { class: "px-1 font-medium", "Speech (optional)" }
-                        TextInput { label: "Speech to text", placeholder: "whisper-1", error: action.field("stt_model"), value: value.stt_model, oninput: move |text| form.write().stt_model = text }
-                        TextInput { label: "Text to speech", placeholder: "tts-1", error: action.field("tts_model"), value: value.tts_model, oninput: move |text| form.write().tts_model = text }
-                        TextInput { label: "Voice", placeholder: "alloy", error: action.field("tts_voice"), value: value.tts_voice, oninput: move |text| form.write().tts_voice = text }
+                        TextInput { label: "Speech to text", placeholder: "{hears}", error: action.field("stt_model"), value: value.stt_model, oninput: move |text| form.write().stt_model = text }
+                        TextInput { label: "Text to speech", placeholder: "{speaks}", error: action.field("tts_model"), value: value.tts_model, oninput: move |text| form.write().tts_model = text }
+                        TextInput { label: "Voice", placeholder: "{voice}", error: action.field("tts_voice"), value: value.tts_voice, oninput: move |text| form.write().tts_voice = text }
                     }
                 }
                 div { class: "grid items-end gap-4 md:grid-cols-2",

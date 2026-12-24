@@ -163,6 +163,7 @@ string_enum!(ProviderKind {
     Gemini = "gemini", "Google Gemini";
     Claude = "claude", "Anthropic Claude";
     OpenRouter = "openrouter", "OpenRouter";
+    HuggingFace = "huggingface", "Hugging Face";
     Ollama = "ollama", "Ollama";
     OpenAiCompatible = "openai_compatible", "OpenAI-compatible";
 });

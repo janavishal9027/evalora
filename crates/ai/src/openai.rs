@@ -6,7 +6,7 @@ use crate::http::{check, send_error, sse_json};
 use crate::{AiError, ChatModel, ChatRequest, ChatRole, ModelInfo, TextStream};
 
 /// Any server that speaks the OpenAI chat completions API: OpenAI itself,
-/// OpenRouter, Ollama, vLLM, Groq and others.
+/// OpenRouter, Hugging Face, Ollama, vLLM, Groq and others.
 pub struct OpenAiModel {
     http: reqwest::Client,
     provider: String,
@@ -20,6 +20,7 @@ pub struct OpenAiModel {
 impl OpenAiModel {
     pub const OPENAI_URL: &'static str = "https://api.openai.com/v1";
     pub const OPENROUTER_URL: &'static str = "https://openrouter.ai/api/v1";
+    pub const HUGGING_FACE_URL: &'static str = "https://router.huggingface.co/v1";
     pub const OLLAMA_URL: &'static str = "http://localhost:11434/v1";
 
     pub fn new(

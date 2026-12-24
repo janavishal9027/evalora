@@ -39,7 +39,7 @@ dx serve --ios --package evalora-mobile         # on a Mac
 
 `dx serve` reloads the interface when you change it. The sign-in page asks for the server, and suggests `http://localhost:8080`. The Android emulator calls your computer `http://10.0.2.2:8080`. Voice and video on Android need an `https://` address.
 
-Add an AI provider under **Project Settings → AI providers**. Without one, Evalora still runs interviews by asking the questions word for word, but it can't write follow-ups, reports or coaching.
+Add an AI provider under **Project Settings → AI providers**. Without one, Evalora still runs interviews by asking the questions word for word, but it can't write follow-ups, reports or coaching. [AI providers](ai-providers.md) shows how to do this for free.
 
 Without `SMTP_HOST`, emails are printed in the server log, so you can copy confirmation and invitation links from there. Paste them into **Open a link** in the app. `evalora://` links work once the app is installed from its installer.
 

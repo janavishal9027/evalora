@@ -22,7 +22,7 @@ You host it yourself and connect your own AI provider. There are no plans, credi
 - **Reports** with scores for each question and criterion, checked quotes, strengths and gaps. They never replace a person's decision.
 - **Practice** with coaching, sample answers, score history and a personal answer bank.
 - **Teams** with projects, five roles, an audit log and a [REST API](docs/api/README.md).
-- **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
+- **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Hugging Face, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
 - **Integrity signals** such as leaving the page or pasting. Candidates agree to them first, and they are shown as signals, not as proof of cheating.
 
 Evalora runs as an app on **Windows, Android and iOS**, for hiring teams and candidates alike. There is no web version: a link from an email opens a small page that starts the app or says where to get it. The phone apps have not been tried on a real device yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
@@ -65,6 +65,7 @@ To run the server without Docker, or to change the code, see [Development](docs/
 | [Architecture](docs/architecture/README.md) | How it is built, and why |
 | [Database](docs/database/README.md) | Tables and conventions |
 | [API](docs/api/README.md) | Using Evalora from your own programs |
+| [AI providers](docs/ai-providers.md) | Choosing models, and practising for free |
 | [Development](docs/development.md) | Running, testing and changing the code |
 | [Deployment](docs/deployment/README.md) | Running it for others: HTTPS, code sandbox, backups, app installers |
 | [Roadmap](docs/roadmap.md) | What is done, checked and still open |
