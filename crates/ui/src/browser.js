@@ -276,7 +276,8 @@ if (!window.evalora) {
 
     /** The live voice conversation. */
     voice: async (bridge, { url, token, worklet, language, hears }) => {
-      let quiet = false, ending = null, unhear = null;
+      // Someone who muted themselves stays muted when the connection starts again.
+      let quiet = media.stream?.getAudioTracks()[0]?.enabled === false, ending = null, unhear = null;
       const talk = speaker(language, (playing) => { link.send({ type: "playback", playing }); post(bridge, { type: "playback", playing }); });
       const link = socket(url, token, {
         status: (state, again) => post(bridge, { type: "connection", state, again: !!again }),

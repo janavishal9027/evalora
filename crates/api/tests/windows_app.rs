@@ -715,7 +715,22 @@ async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
     candidate.click("Voice").await;
     candidate.click("Start interview").await;
     candidate.see("Microphone: ready").await;
+    // The voice connection fails until the app gives up, and then the candidate starts it again.
+    candidate
+        .js("const [Real, later] = [WebSocket, setTimeout]; window.cut = true;
+            window.WebSocket = new Proxy(Real, { construct(target, args) {
+                if (!cut) return new target(...args);
+                const closed = { readyState: 3, send() {}, close() {} };
+                later(() => closed.onclose());
+                return closed;
+            } });
+            window.setTimeout = (run, wait, ...rest) => later(run, cut ? 0 : wait, ...rest); null")
+        .await;
     candidate.click("Join interview").await;
+    candidate.see("Reconnect voice").await;
+    candidate.js("window.cut = false; null").await;
+    candidate.click("Reconnect voice").await;
+    candidate.gone("Reconnect voice").await;
     candidate.see("Describe a consumer you built.").await;
     // Nothing is typed or clicked from here on.
     candidate.see("I committed offsets manually.").await;

@@ -40,22 +40,19 @@ pub fn LiveRoom() -> Element {
     let app = use_app();
     let mut attempt = use_signal(|| 0_u32);
     let found = use_resource(move || async move {
-        // A new attempt starts the room again, and with it every connection.
-        let attempt = attempt();
+        attempt();
         let token = js::ask::<Option<String>>("get", ["live"]).await.flatten()?;
         let back = js::ask::<Option<String>>("get", ["live.back"]).await.flatten().unwrap_or_default();
         let session = app.api.live::<LiveSession>(Method::GET, "/live", Some(&token), Body::Empty).await;
-        Some((attempt, token, back, session))
+        Some((token, back, session))
     });
     let state = found.read().clone();
     match state {
         None => rsx! { Splash {} },
-        Some(Some((number, token, back, Ok(session)))) => rsx! {
-            Room { key: "{number}", token, back, session, onreconnect: move |()| attempt += 1 }
-        },
+        Some(Some((token, back, Ok(session)))) => rsx! { Room { token, back, session } },
         Some(result) => {
             // Without a connection the interview is still there. Without a valid token it is not.
-            let problem = result.and_then(|(_, _, _, session)| session.err());
+            let problem = result.and_then(|(_, _, session)| session.err());
             let problem = problem.filter(|failure| failure.code != "unauthorized");
             if problem.is_none() {
                 js::tell("set", ("live", ()));
@@ -249,7 +246,7 @@ impl Talk {
 }
 
 #[component]
-fn Room(token: String, back: String, session: LiveSession, onreconnect: EventHandler<()>) -> Element {
+fn Room(token: String, back: String, session: LiveSession) -> Element {
     let app = use_app();
     let channel = session.channel;
     let turn = use_action();
@@ -335,7 +332,7 @@ fn Room(token: String, back: String, session: LiveSession, onreconnect: EventHan
         } else if !joined() {
             Lobby { talk, onjoin: move |have| { devices.set(have); joined.set(true); } }
         } else {
-            Stage { talk, recording: recording(), outside, observers: observers(), onreconnect }
+            Stage { talk, recording: recording(), outside, observers: observers(), onreconnect: move |()| { spawn(converse(talk)); } }
         }
     }
 }
@@ -357,17 +354,26 @@ async fn converse(mut talk: Talk) {
     talk.voice.set(Some(eval));
     while let Ok(message) = eval.recv::<Heard>().await {
         match message {
-            Heard::State { session } => talk.update(*session),
+            Heard::State { session } => {
+                talk.update(*session);
+                // A spoken answer can move the interview on before the screen's answer is saved.
+                spawn(async move {
+                    if let Err(failure) = talk.flush().await {
+                        app.fail(&failure);
+                    }
+                });
+            }
             Heard::Connection { state, again } => {
                 if again {
                     talk.note(IntegrityEvent::Reconnected, "");
                 }
-                if state == "offline" {
-                    // Typing still works without the socket.
-                    talk.voice.set(None);
-                    talk.thinking.set(false);
-                }
+                let offline = state == "offline";
                 talk.connection.set(if state == "online" { String::new() } else { state });
+                if offline {
+                    // Typing still works without the socket, and a button starts this again.
+                    js::stop("voice");
+                    break;
+                }
             }
             Heard::Playback { playing } => talk.speaking.set(playing),
             Heard::SpeechStarted => talk.hearing.set(true),
@@ -399,6 +405,9 @@ async fn converse(mut talk: Talk) {
         }
     }
     talk.voice.set(None);
+    talk.thinking.set(false);
+    talk.hearing.set(false);
+    talk.speaking.set(false);
 }
 
 #[derive(Default, Deserialize)]
