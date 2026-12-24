@@ -3,11 +3,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::ChoiceOption;
+use super::{CandidateInvitation, ChoiceOption};
 use crate::whiteboard::Board;
 use crate::{
-    Channel, Decision, IntegrityEvent, MessageSource, Phase, QuestionKind, Recommendation, RecordingKind,
-    ReportStatus, ScoreScope, SessionStatus, Speaker, ValidationErrors, Validator,
+    Channel, Decision, IntegrityEvent, MessageSource, Phase, Progress, QuestionKind, Recommendation,
+    RecordingKind, ReportStatus, ScoreScope, SessionStatus, Speaker, ValidationErrors, Validator,
 };
 
 /// What a candidate sees before starting.
@@ -26,12 +26,30 @@ pub struct PublicInterview {
     pub recording_enabled: bool,
     pub integrity_enabled: bool,
     pub require_fullscreen: bool,
+    pub anti_cheating_enabled: bool,
     /// Prefilled from the invitation.
     #[serde(default)]
     pub candidate_name: Option<String>,
     /// Set when this invitation already has a session that can be resumed.
     #[serde(default)]
     pub resumable: bool,
+}
+
+impl PublicInterview {
+    /// Whether the candidate is recorded when answering this way. Anti-cheating
+    /// needs the devices for typed answers too.
+    pub fn records(&self, channel: Channel) -> bool {
+        self.recording_enabled && self.uses_devices(channel)
+    }
+
+    pub fn uses_devices(&self, channel: Channel) -> bool {
+        channel != Channel::Chat || self.anti_cheating_enabled
+    }
+
+    /// Whether the candidate has to agree to something before starting.
+    pub fn needs_consent(&self, channel: Channel) -> bool {
+        self.integrity_enabled || self.records(channel)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +84,7 @@ pub struct LiveQuestion {
     pub starter_code: String,
     /// Visible cases only.
     pub sample_cases: Vec<(String, String)>,
+    pub is_required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -213,6 +232,32 @@ pub struct SessionSummary {
     pub overall_score: Option<f64>,
     pub decision: Option<Decision>,
     pub started_at: DateTime<Utc>,
+}
+
+/// Someone who was invited to an interview or opened its public link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Participant {
+    pub name: String,
+    pub email: String,
+    pub status: Progress,
+    /// When they were invited, or when they started from the public link.
+    pub added_at: DateTime<Utc>,
+    /// Missing for people who used the public link.
+    pub invitation: Option<CandidateInvitation>,
+    /// Missing until they start.
+    pub session: Option<SessionSummary>,
+}
+
+/// An interview's participants, with totals that no filter changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Participants {
+    pub sessions: i64,
+    pub completed: i64,
+    /// Average active time of completed sessions.
+    pub average_seconds: Option<f64>,
+    pub items: Vec<Participant>,
+    /// How many match the filters.
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

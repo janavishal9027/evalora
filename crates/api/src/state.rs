@@ -95,6 +95,8 @@ pub(crate) struct Inner {
     pub http: reqwest::Client,
     /// For URLs that users type in. It refuses private addresses unless allowed.
     pub custom_http: reqwest::Client,
+    /// For web pages that users link to. It never reaches a private address.
+    pub page_http: reqwest::Client,
     pub limiter: RateLimiter,
     pub turns: TurnLocks,
     pub rooms: Rooms,
@@ -120,6 +122,11 @@ impl AppState {
             services,
             http: client().build()?,
             custom_http: custom.build()?,
+            page_http: client()
+                .redirect(Policy::none())
+                .dns_resolver(Arc::new(PublicOnlyResolver))
+                .no_proxy()
+                .build()?,
             config,
             limiter: RateLimiter::default(),
             turns: TurnLocks::default(),

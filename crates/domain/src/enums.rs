@@ -99,11 +99,11 @@ string_enum!(InterviewStatus {
     Archived = "archived", "Archived";
 });
 string_enum!(QuestionKind {
-    OpenEnded = "open_ended", "Open-ended";
-    SingleChoice = "single_choice", "Single choice";
-    MultipleChoice = "multiple_choice", "Multiple choice";
+    OpenEnded = "open_ended", "Open Ended";
+    SingleChoice = "single_choice", "Single Choice";
+    MultipleChoice = "multiple_choice", "Multiple Choice";
     Coding = "coding", "Coding";
-    SystemDesign = "system_design", "System design";
+    SystemDesign = "system_design", "System Design";
     Whiteboard = "whiteboard", "Whiteboard";
     Behavioral = "behavioral", "Behavioral";
     Scenario = "scenario", "Scenario";
@@ -116,10 +116,9 @@ string_enum!(Tone {
     Friendly = "friendly", "Friendly";
 });
 string_enum!(FollowUpDepth {
-    None = "none", "None (script only)";
-    Light = "light", "Light (up to 1 follow-up)";
-    Moderate = "moderate", "Moderate (up to 2 follow-ups)";
-    Deep = "deep", "Deep (up to 4 follow-ups)";
+    Light = "light", "Light (no follow-up)";
+    Moderate = "moderate", "Moderate (1-2 follow-ups)";
+    Deep = "deep", "Deep (3-5 follow-ups)";
 });
 string_enum!(Channel { Chat = "chat", "Chat"; Voice = "voice", "Voice"; Video = "video", "Video"; });
 string_enum!(InvitationStatus {
@@ -135,6 +134,15 @@ string_enum!(SessionStatus {
     Completed = "completed", "Completed";
     Abandoned = "abandoned", "Abandoned";
 });
+string_enum!(
+    /// How far someone on an interview's list has come.
+    Progress {
+        NotStarted = "not_started", "Not started";
+        InProgress = "in_progress", "In progress";
+        Completed = "completed", "Completed";
+        Abandoned = "abandoned", "Abandoned";
+    }
+);
 string_enum!(Phase {
     Greeting = "greeting", "Greeting";
     Asking = "asking", "Asking";
@@ -157,7 +165,7 @@ string_enum!(Recommendation {
 });
 string_enum!(Decision { Advance = "advance", "Advance"; Hold = "hold", "Hold"; Reject = "reject", "Reject"; });
 string_enum!(ScoreScope { Question = "question", "Question"; Criterion = "criterion", "Criterion"; });
-string_enum!(RecordingKind { Audio = "audio", "Audio"; Video = "video", "Video"; });
+string_enum!(RecordingKind { Audio = "audio", "Audio"; Video = "video", "Camera"; Screen = "screen", "Screen"; });
 string_enum!(ProviderKind {
     OpenAi = "openai", "OpenAI";
     Gemini = "gemini", "Google Gemini";
@@ -173,6 +181,8 @@ string_enum!(
         PageHidden = "page_hidden", "Switched tab or minimized";
         FocusLost = "focus_lost", "Window lost focus";
         Paste = "paste", "Pasted text";
+        PasteBlocked = "paste_blocked", "Pasting from outside was blocked";
+        MultipleScreens = "multiple_screens", "More than one screen connected";
         FullscreenExit = "fullscreen_exit", "Left full screen";
         CameraOff = "camera_off", "Camera unavailable";
         MicrophoneOff = "microphone_off", "Microphone unavailable";
@@ -196,10 +206,9 @@ impl FollowUpDepth {
     /// How many follow-ups may be asked on one scripted question.
     pub const fn budget(self, interview: InterviewKind) -> usize {
         let base = match self {
-            Self::None => return 0,
-            Self::Light => 1,
+            Self::Light => return 0,
             Self::Moderate => 2,
-            Self::Deep => 4,
+            Self::Deep => 5,
         };
         // Research interviews exist to explore, so they get more room.
         if matches!(interview, InterviewKind::Research) { base * 2 } else { base }
@@ -221,7 +230,7 @@ mod tests {
 
     #[test]
     fn follow_up_budget_doubles_for_research() {
-        assert_eq!(FollowUpDepth::None.budget(InterviewKind::Research), 0);
+        assert_eq!(FollowUpDepth::Light.budget(InterviewKind::Research), 0);
         assert_eq!(FollowUpDepth::Moderate.budget(InterviewKind::Technical), 2);
         assert_eq!(FollowUpDepth::Moderate.budget(InterviewKind::Research), 4);
     }

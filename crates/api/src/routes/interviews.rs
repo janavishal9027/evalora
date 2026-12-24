@@ -1,20 +1,27 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use chrono::{Duration, Utc};
-use evalora_database::{InterviewFilter, InvitationRow, NewInvitation, NewSession, Sort};
+use evalora_database::{
+    InterviewFilter, InvitationRow, NewInvitation, NewSession, ParticipantFilter, Sort, SortBy,
+};
 use evalora_domain::api::{
     CandidateInvitation, GenerateRequest, Interview, InterviewInput, InterviewSummary, InviteCandidates,
-    Page, SessionAccess, StartSession, StatusRequest,
+    Page, Participant, Participants, SessionAccess, StartSession, StatusRequest,
 };
 use evalora_domain::rbac::Permission;
-use evalora_domain::{InterviewKind, InterviewStatus};
-use evalora_interview_engine::generate_interview;
+use evalora_domain::{InterviewKind, InterviewStatus, Progress};
+use evalora_interview_engine::{Piece, generate_interview};
 use evalora_security::{hash_token, new_token};
+use futures::channel::mpsc::unbounded;
+use futures::{StreamExt, stream};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::json;
 use uuid::Uuid;
 
+use super::{json_lines, wants_lines};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{Actor, Body};
 use crate::openapi::{Endpoint, delete, get, post, put};
@@ -33,7 +40,7 @@ pub fn endpoints() -> Vec<Endpoint> {
             .returns::<Interview>(),
         post(
             "/orgs/{org}/interviews/generate",
-            "Draft an interview from a brief. Nothing is saved",
+            "Draft an interview from a brief. Nothing is saved. Send `Accept: application/x-ndjson` to watch the AI write",
             generate,
         )
         .body::<GenerateRequest>()
@@ -55,6 +62,9 @@ pub fn endpoints() -> Vec<Endpoint> {
         )
         .body::<StartSession>()
         .returns::<SessionAccess>(),
+        get("/interviews/{id}/participants", "List everyone invited or interviewed", participants)
+            .query::<ParticipantQuery>()
+            .returns::<Participants>(),
         get("/interviews/{id}/invitations", "List candidate invitations", invitations)
             .returns::<Vec<CandidateInvitation>>(),
         post("/interviews/{id}/invitations", "Invite candidates", invite)
@@ -76,13 +86,34 @@ struct ListQuery {
     status: Option<InterviewStatus>,
     #[serde(default)]
     kind: Option<InterviewKind>,
-    /// `newest` (default), `oldest` or `title`.
+    /// Only interviews created in the last so many days.
+    #[serde(default)]
+    days: Option<i32>,
+    #[serde(default)]
+    invite_only: Option<bool>,
+    /// `created`, `title`, `status`, `access`, `channels`, `questions` or `sessions`. A `-` in
+    /// front sorts from high to low. The default is `-created`.
     #[serde(default)]
     sort: String,
     #[serde(default)]
     limit: Option<i64>,
     #[serde(default)]
     offset: Option<i64>,
+}
+
+fn sort(key: &str) -> Option<Sort> {
+    let (descending, name) = key.strip_prefix('-').map_or((false, key), |name| (true, name));
+    let by = match name {
+        "created" => SortBy::Created,
+        "title" => SortBy::Title,
+        "status" => SortBy::Status,
+        "access" => SortBy::Access,
+        "channels" => SortBy::Channels,
+        "questions" => SortBy::Questions,
+        "sessions" => SortBy::Sessions,
+        _ => return None,
+    };
+    Some(Sort { by, descending })
 }
 
 async fn list(
@@ -97,11 +128,9 @@ async fn list(
         project_id: query.project_id,
         status: query.status,
         kind: query.kind,
-        sort: match query.sort.as_str() {
-            "oldest" => Sort::Oldest,
-            "title" => Sort::Title,
-            _ => Sort::Newest,
-        },
+        days: query.days,
+        invite_only: query.invite_only,
+        sort: sort(&query.sort).unwrap_or_default(),
         limit: query.limit.unwrap_or(20).clamp(1, 100),
         offset: query.offset.unwrap_or(0).max(0),
     };
@@ -129,12 +158,16 @@ async fn create(
     Ok(Json(state.db().interview(id).await?))
 }
 
+/// Streams one JSON object per line: `{"delta": "..."}` with text as the model
+/// writes it, `{"again": true}` when it starts over, then `{"interview": {...}}`
+/// or `{"error": {...}}`.
 async fn generate(
     State(state): State<AppState>,
     actor: Actor,
     Path(org): Path<Uuid>,
+    headers: HeaderMap,
     Body(input): Body<GenerateRequest>,
-) -> ApiResult<Json<InterviewInput>> {
+) -> ApiResult<Response> {
     let access = state.require(&actor, On::Project(input.project_id), Permission::ManageInterviews).await?;
     if access.organization_id != org {
         return Err(ApiError::NotFound);
@@ -142,7 +175,31 @@ async fn generate(
     input.validate()?;
     state.limit(Bucket::Expensive, &actor.user_id.to_string())?;
     let models = state.models(org).await?;
-    Ok(Json(generate_interview(models.chat()?, &input).await?))
+    models.chat()?;
+    if !wants_lines(&headers) {
+        return Ok(Json(generate_interview(models.chat()?, &input, None).await?).into_response());
+    }
+    let (sender, lines) = unbounded();
+    let work = async move {
+        let report = |piece: Piece<'_>| {
+            let _ = sender.unbounded_send(match piece {
+                Piece::Text(text) => json!({ "delta": text }),
+                Piece::Again => json!({ "again": true }),
+            });
+        };
+        let draft = async { generate_interview(models.chat()?, &input, Some(&report)).await };
+        let last = match draft.await {
+            Ok(interview) => json!({ "interview": interview }),
+            Err(error) => {
+                tracing::warn!(%error, "could not draft an interview");
+                json!(ApiError::from(error).body())
+            }
+        };
+        let _ = sender.unbounded_send(last);
+    };
+    // The work runs as part of the response, so it ends when nobody waits for it any more.
+    let work = stream::once(work).filter_map(|()| async { None });
+    Ok(json_lines(stream::select(lines, work)))
 }
 
 async fn read(
@@ -244,8 +301,11 @@ impl AppState {
     /// readable for whoever manages the interview.
     const INVITATION: &'static str = "invitation";
 
-    /// `None` for links sealed with an earlier `ENCRYPTION_KEY`.
+    /// `None` for withdrawn invitations and links sealed with an earlier `ENCRYPTION_KEY`.
     pub(crate) fn invitation_link(&self, sealed: &[u8]) -> Option<String> {
+        if sealed.is_empty() {
+            return None;
+        }
         match self.services().cipher.decrypt(sealed, Self::INVITATION) {
             Ok(token) => Some(self.link(&format!("/invite/{token}"))),
             Err(error) => {
@@ -264,6 +324,59 @@ impl AppState {
             })
             .collect()
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ParticipantQuery {
+    /// Part of a name or an email address.
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    status: Option<Progress>,
+    /// Only people who were invited or started in the last so many days.
+    #[serde(default)]
+    days: Option<i32>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+async fn participants(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ParticipantQuery>,
+) -> ApiResult<Json<Participants>> {
+    state.require(&actor, On::Interview(id), Permission::ViewCandidates).await?;
+    let filter = ParticipantFilter {
+        search: query.search,
+        status: query.status,
+        days: query.days,
+        limit: query.limit.unwrap_or(20).clamp(1, 100),
+        offset: query.offset.unwrap_or(0).max(0),
+    };
+    let page = state.db().participants(id, &filter).await?;
+    let ids: Vec<_> = page.items.iter().filter_map(|row| row.invitation_id).collect();
+    let invitations = state.open_invitations(state.db().invitations_by_id(&ids).await?);
+    let ids: Vec<_> = page.items.iter().filter_map(|row| row.session_id).collect();
+    let sessions = state.db().sessions_by_id(&ids).await?;
+    let totals = state.db().participant_totals(id).await?;
+    let people = page.items.into_iter().map(|row| Participant {
+        name: row.name,
+        email: row.email,
+        status: row.status,
+        added_at: row.added_at,
+        invitation: invitations.iter().find(|i| Some(i.id) == row.invitation_id).cloned(),
+        session: sessions.iter().find(|s| Some(s.id) == row.session_id).cloned(),
+    });
+    Ok(Json(Participants {
+        sessions: totals.sessions,
+        completed: totals.completed,
+        average_seconds: totals.average_seconds,
+        items: people.collect(),
+        total: page.total,
+    }))
 }
 
 async fn invitations(
@@ -287,10 +400,18 @@ async fn invite(
     if interview.status != InterviewStatus::Published {
         return Err(ApiError::Conflict("Publish the interview before inviting candidates.".into()));
     }
+    let mut candidates = input.candidate_ids;
+    if !input.people.is_empty() {
+        // Candidates belong to the organization, so a role in one project isn't enough to add them.
+        let organization = On::Organization(access.organization_id);
+        state.require(&actor, organization, Permission::ManageCandidates).await?;
+        let people: Vec<_> = input.people.into_iter().enumerate().collect();
+        candidates.extend(state.db().import_candidates(access.organization_id, &people).await?.candidate_ids);
+    }
     let organization = state.db().organization_name(access.organization_id).await?;
     let expires_at = Utc::now() + Duration::days(input.expires_in_days);
     let expires = expires_at.format("%e %B %Y").to_string();
-    let contacts = state.db().candidate_contacts(access.organization_id, &input.candidate_ids).await?;
+    let contacts = state.db().candidate_contacts(access.organization_id, &candidates).await?;
     let mut invitations = Vec::with_capacity(contacts.len());
     for (candidate_id, name, email) in contacts {
         let token = new_token();

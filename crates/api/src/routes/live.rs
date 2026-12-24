@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade};
-use axum::http::header::{ACCEPT, CONTENT_TYPE};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use evalora_domain::api::{Answer, ExecutionResult, LiveSession, ReportEvent, RunCode, TurnRequest};
@@ -17,6 +17,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::sessions::signal;
+use super::{json_lines, wants_lines};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{Body, SOCKET_PROTOCOL};
 use crate::live::{Live, voice};
@@ -66,8 +67,7 @@ async fn turn(
     headers: HeaderMap,
     Body(request): Body<TurnRequest>,
 ) -> ApiResult<Response> {
-    let wants_stream = headers.get(ACCEPT).is_some_and(|accept| accept == "application/x-ndjson");
-    if !wants_stream {
+    if !wants_lines(&headers) {
         state.turn(&live, &request, MessageSource::Text, None).await?;
         return Ok(Json(state.live_view(&live).await?).into_response());
     }
@@ -91,11 +91,7 @@ async fn turn(
     });
     let last =
         stream::once(async move { result.await.unwrap_or_else(|_| json!(ApiError::Unauthorized.body())) });
-    let lines = deltas
-        .map(|text| json!({ "delta": text }))
-        .chain(last)
-        .map(|line| Ok::<_, std::convert::Infallible>(format!("{line}\n")));
-    Ok(([(CONTENT_TYPE, "application/x-ndjson")], axum::body::Body::from_stream(lines)).into_response())
+    Ok(json_lines(deltas.map(|text| json!({ "delta": text })).chain(last)))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -144,7 +140,7 @@ async fn event(
     Body(event): Body<ReportEvent>,
 ) -> ApiResult<StatusCode> {
     let interview = state.db().interview(live.session.interview_id).await?;
-    if interview.content.settings.integrity_enabled
+    if interview.content.settings.notes_events()
         && live.session.monitoring_consent
         && live.session.phase != Phase::Completed
     {

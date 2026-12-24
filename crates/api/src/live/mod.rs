@@ -85,6 +85,7 @@ pub fn live_question(question: &QuestionInput) -> LiveQuestion {
             .filter(|case| !case.is_hidden)
             .map(|case| (case.input.clone(), case.expected_output.clone()))
             .collect(),
+        is_required: question.is_required,
     }
 }
 
@@ -102,8 +103,9 @@ pub fn public_interview(interview: &Interview, organization: String) -> PublicIn
         channels: settings.channels(),
         invite_only: settings.invite_only,
         recording_enabled: settings.recording_enabled,
-        integrity_enabled: settings.integrity_enabled,
+        integrity_enabled: settings.notes_events(),
         require_fullscreen: settings.require_fullscreen,
+        anti_cheating_enabled: settings.anti_cheating_enabled,
         candidate_name: None,
         resumable: false,
     }

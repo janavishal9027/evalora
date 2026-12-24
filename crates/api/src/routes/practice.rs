@@ -17,7 +17,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{Actor, Body, Paging};
+use crate::extract::{Actor, Body};
 use crate::live::live_question;
 use crate::openapi::{Endpoint, delete, get, post};
 use crate::policy::On;
@@ -27,7 +27,7 @@ use crate::state::AppState;
 pub fn endpoints() -> Vec<Endpoint> {
     vec![
         get("/practice-sessions", "Your practice history", list)
-            .query::<Paging>()
+            .query::<ListQuery>()
             .returns::<Page<PracticeSummary>>(),
         post("/practice-sessions", "Start practising an interview", start)
             .body::<StartPractice>()
@@ -52,12 +52,23 @@ pub fn endpoints() -> Vec<Endpoint> {
     ]
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct ListQuery {
+    #[serde(default)]
+    interview_id: Option<Uuid>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
 async fn list(
     State(state): State<AppState>,
     actor: Actor,
-    Query(paging): Query<Paging>,
+    Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Page<PracticeSummary>>> {
-    Ok(Json(state.db().practice_sessions(actor.user_id, paging.limit(), paging.offset()).await?))
+    let (limit, offset) = (query.limit.unwrap_or(20).clamp(1, 100), query.offset.unwrap_or(0).max(0));
+    Ok(Json(state.db().practice_sessions(actor.user_id, query.interview_id, limit, offset).await?))
 }
 
 async fn detail(state: &AppState, actor: &Actor, id: Uuid) -> ApiResult<Json<PracticeDetail>> {

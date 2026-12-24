@@ -82,7 +82,7 @@ pub fn Interviews() -> Element {
                 Select {
                     name: "Sort by",
                     value: sort(),
-                    options: [("newest", "Newest first"), ("oldest", "Oldest first"), ("title", "By title")].map(|(id, text)| (id.to_owned(), text.to_owned())).to_vec(),
+                    options: [("newest", "Newest first"), ("created", "Oldest first"), ("title", "By title")].map(|(id, text)| (id.to_owned(), text.to_owned())).to_vec(),
                     onchange: move |value| sort.set(value),
                 }
             }

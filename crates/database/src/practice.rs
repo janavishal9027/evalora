@@ -39,13 +39,17 @@ impl Db {
     pub async fn practice_sessions(
         &self,
         user: Uuid,
+        interview: Option<Uuid>,
         limit: i64,
         offset: i64,
     ) -> Result<Page<PracticeSummary>> {
-        let query = practice_select!("p.user_id = $1 ORDER BY p.started_at DESC, p.id LIMIT $2 OFFSET $3");
-        let items = all(query.bind(user).bind(limit).bind(offset), &self.pool).await?;
-        let sql = "SELECT count(*) FROM practice_sessions WHERE user_id = $1";
-        let total = sqlx::query_scalar(sql).bind(user).fetch_one(&self.pool).await?;
+        let query = practice_select!(
+            "p.user_id = $1 AND ($2::uuid IS NULL OR p.interview_id = $2)
+             ORDER BY p.started_at DESC, p.id LIMIT $3 OFFSET $4"
+        );
+        let items = all(query.bind(user).bind(interview).bind(limit).bind(offset), &self.pool).await?;
+        let sql = "SELECT count(*) FROM practice_sessions WHERE user_id = $1 AND ($2::uuid IS NULL OR interview_id = $2)";
+        let total = sqlx::query_scalar(sql).bind(user).bind(interview).fetch_one(&self.pool).await?;
         Ok(Page { items, total })
     }
 

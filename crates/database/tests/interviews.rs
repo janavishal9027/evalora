@@ -5,8 +5,8 @@ mod common;
 use chrono::{Duration, Utc};
 use common::{World, add_user, mail};
 use evalora_database::{
-    DbError, InterviewFilter, NewInvitation, NewMessage, NewSession, QuestionFilter, Scope, SessionFilter,
-    Sort, TurnWrite,
+    DbError, InterviewFilter, NewInvitation, NewMessage, NewSession, ParticipantFilter, QuestionFilter,
+    Scope, SessionFilter, Sort, SortBy, TurnWrite,
 };
 use evalora_domain::api::*;
 use evalora_domain::flow::{FlowState, Move};
@@ -20,7 +20,9 @@ const LIST: InterviewFilter = InterviewFilter {
     project_id: None,
     status: None,
     kind: None,
-    sort: Sort::Newest,
+    days: None,
+    invite_only: None,
+    sort: Sort::NEWEST,
     limit: 20,
     offset: 0,
 };
@@ -37,6 +39,8 @@ async fn an_interview_round_trips_and_keeps_its_questions(pool: PgPool) {
     input.skills = vec!["Rust".into()];
     input.criteria = vec![Criterion { name: "Depth".into(), description: "d".into(), weight: 3 }];
     input.settings.follow_up_depth = FollowUpDepth::Deep;
+    input.settings.anti_cheating_enabled = true;
+    input.questions[2].is_required = false;
     input.questions[1] = QuestionInput {
         kind: QuestionKind::Coding,
         text: "Two".into(),
@@ -66,6 +70,38 @@ async fn an_interview_round_trips_and_keeps_its_questions(pool: PgPool) {
     assert_eq!(page.items[0].channels, [Channel::Chat, Channel::Voice]);
     let filter = InterviewFilter { search: "100%".into(), ..LIST };
     assert_eq!(db.interviews(world.scope(Permission::ViewInterviews), &filter).await.unwrap().total, 0);
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn interviews_are_sorted_and_narrowed_down(pool: PgPool) {
+    let world = World::new(pool).await;
+    let db = &world.db;
+    for (title, questions, invite_only) in [("beta", 1, true), ("Alpha", 3, false), ("gamma", 2, true)] {
+        let mut input = world.interview_input(&["Q"; 3][..questions]);
+        input.title = title.into();
+        input.settings.invite_only = invite_only;
+        db.create_interview(world.org, world.user, &input, title).await.unwrap();
+    }
+    let scope = world.scope(Permission::ViewInterviews);
+    let titles = |filter: InterviewFilter| async move {
+        let page = db.interviews(scope, &filter).await.unwrap();
+        assert_eq!(page.total as usize, page.items.len());
+        page.items.into_iter().map(|interview| interview.title).collect::<Vec<_>>().join(" ")
+    };
+    let sorted = |by, descending| titles(InterviewFilter { sort: Sort { by, descending }, ..LIST });
+    assert_eq!(titles(LIST).await, "gamma Alpha beta");
+    assert_eq!(sorted(SortBy::Created, false).await, "beta Alpha gamma");
+    assert_eq!(sorted(SortBy::Title, false).await, "Alpha beta gamma");
+    assert_eq!(sorted(SortBy::Title, true).await, "gamma beta Alpha");
+    assert_eq!(sorted(SortBy::Questions, true).await, "Alpha gamma beta");
+    assert_eq!(sorted(SortBy::Access, false).await, "Alpha gamma beta");
+    for by in [SortBy::Status, SortBy::Channels, SortBy::Sessions] {
+        assert_eq!(sorted(by, true).await, "gamma Alpha beta", "all the same, so the newest comes first");
+    }
+    assert_eq!(titles(InterviewFilter { invite_only: Some(false), ..LIST }).await, "Alpha");
+    let sql = "UPDATE interviews SET created_at = now() - interval '10 days' WHERE title = 'gamma'";
+    sqlx::query(sql).execute(&world.pool).await.unwrap();
+    assert_eq!(titles(InterviewFilter { days: Some(7), ..LIST }).await, "Alpha beta");
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
@@ -147,8 +183,14 @@ async fn candidates_are_imported_invited_and_tracked(pool: PgPool) {
         (3, person("Cam again", "CAM@example.com")),
         (4, person("No mail", "")),
     ];
-    let (created, skipped) = db.import_candidates(world.org, &rows).await.unwrap();
-    assert_eq!((created, skipped[0].row), (2, 3));
+    let import = db.import_candidates(world.org, &rows).await.unwrap();
+    assert_eq!((import.created, import.skipped[0].row, import.candidate_ids.len()), (2, 3, 2));
+    let again = db.import_candidates(world.org, &rows[..1]).await.unwrap();
+    assert_eq!(
+        (again.created, again.candidate_ids),
+        (0, import.candidate_ids[..1].to_vec()),
+        "known already"
+    );
     let scope = world.scope(Permission::ViewCandidates);
     let cam = db.candidates(scope, "cam", None, 10, 0).await.unwrap().items[0].clone();
 
@@ -202,6 +244,82 @@ async fn candidates_are_imported_invited_and_tracked(pool: PgPool) {
     assert_eq!(db.set_resume(cam.id, "k1", "text").await.unwrap(), None);
     assert_eq!(db.set_resume(cam.id, "k2", "text").await.unwrap(), Some("k1".into()));
     assert_eq!(db.delete_candidate(cam.id).await.unwrap(), Some("k2".into()));
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn an_interview_lists_everyone_who_takes_part(pool: PgPool) {
+    let world = World::new(pool).await;
+    let db = &world.db;
+    let interview = world.interview(&["Q"]).await;
+    let mut invitations = Vec::new();
+    for name in ["Ann", "Ben", "Cam"] {
+        let person =
+            CandidateInput { name: name.into(), email: format!("{name}@example.com"), ..Default::default() };
+        let invitation = NewInvitation {
+            candidate_id: db.create_candidate(world.org, &person).await.unwrap(),
+            token_hash: name.into(),
+            token_cipher: b"sealed".to_vec(),
+            expires_at: Utc::now() + Duration::days(7),
+            mail: None,
+        };
+        db.invite_candidates(interview, world.user, &[invitation]).await.unwrap();
+        invitations.push(db.open_invitation(name.as_bytes()).await.unwrap().unwrap());
+    }
+    // Ann finishes, Ben is withdrawn before starting, Cam waits, and Walter uses the public link.
+    let start = |invitation: Option<&evalora_database::PublicInvitation>, name: &'static str, is_preview| {
+        let session = NewSession {
+            organization_id: world.org,
+            interview_id: interview,
+            candidate_id: invitation.map(|i| i.candidate_id),
+            invitation_id: invitation.map(|i| i.id),
+            is_preview,
+            name,
+            email: "",
+            channel: Channel::Chat,
+            token_hash: format!("{name}{is_preview}").into_bytes(),
+            consent: true,
+        };
+        async move { db.start_session(session).await.unwrap() }
+    };
+    let ann = start(Some(&invitations[0]), "Ann", false).await;
+    db.complete_session(ann).await.unwrap();
+    db.revoke_invitation(invitations[0].id).await.unwrap();
+    db.revoke_invitation(invitations[1].id).await.unwrap();
+    let walter = start(None, "Walter", false).await;
+    start(None, "Walter", true).await;
+
+    let list = |search: &str, status, days| {
+        let filter = ParticipantFilter { search: search.into(), status, days, limit: 10, offset: 0 };
+        async move {
+            let page = db.participants(interview, &filter).await.unwrap();
+            assert_eq!(page.total as usize, page.items.len());
+            page.items
+        }
+    };
+    let everyone = list("", None, None).await;
+    let names: Vec<_> = everyone.iter().map(|p| (p.name.as_str(), p.status)).collect();
+    let expected =
+        [("Walter", Progress::InProgress), ("Ann", Progress::Completed), ("Cam", Progress::NotStarted)];
+    assert_eq!(names, expected);
+    assert_eq!((everyone[0].invitation_id, everyone[0].session_id), (None, Some(walter)));
+    assert_eq!((everyone[1].invitation_id, everyone[1].session_id), (Some(invitations[0].id), Some(ann)));
+    assert_eq!(list("CAM@", None, None).await[0].name, "Cam");
+    assert_eq!(list("", Some(Progress::Completed), None).await[0].name, "Ann");
+    sqlx::query("UPDATE candidate_invitations SET created_at = now() - interval '10 days'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(list("", None, Some(7)).await.len(), 2, "Ann was invited long ago but started today");
+
+    let totals = db.participant_totals(interview).await.unwrap();
+    assert_eq!((totals.sessions, totals.completed, totals.average_seconds), (3, 1, Some(0.0)));
+    let page = db.interviews(world.scope(Permission::ViewInterviews), &LIST).await.unwrap();
+    assert_eq!(page.items[0].sessions, 3);
+    let rows = db.invitations_by_id(&[invitations[0].id, invitations[2].id]).await.unwrap();
+    let tokens: Vec<_> =
+        rows.iter().map(|r| (r.data.candidate_name.as_str(), r.token_cipher.is_empty())).collect();
+    assert!(tokens.contains(&("Ann", true)) && tokens.contains(&("Cam", false)), "{tokens:?}");
+    assert_eq!(db.sessions_by_id(&[ann]).await.unwrap()[0].status, SessionStatus::Completed);
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]

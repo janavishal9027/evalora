@@ -21,8 +21,10 @@ use sqlx::{PgExecutor, PgPool};
 
 pub use access::{Access, Scope};
 pub use accounts::{Login, NewRefreshToken, NewUser, OneTimePurpose, Rotation};
-pub use candidates::{InvitationRow, NewInvitation, PublicInvitation};
-pub use interviews::{InterviewFilter, QuestionFilter, Sort};
+pub use candidates::{
+    InvitationRow, NewInvitation, ParticipantFilter, ParticipantRow, ParticipantTotals, PublicInvitation,
+};
+pub use interviews::{InterviewFilter, QuestionFilter, Sort, SortBy};
 pub use outbox::{DueReminder, Mail, QueuedMail};
 pub use practice::PracticeRow;
 pub use sessions::{NewMessage, NewSession, SessionFilter, SessionRow, StoredRecording, TurnWrite};

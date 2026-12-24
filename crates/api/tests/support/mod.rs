@@ -56,7 +56,7 @@ async fn chat(State(seen): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value
             "title": "Java Backend Developer", "description": "Spring and Kafka.", "objective": "Assess depth.",
             "instructions": "Find a quiet place.", "kind": "technical", "job_title": "Java Developer",
             "experience_level": "3 years", "skills": ["Spring Boot", "Kafka"], "tone": "friendly",
-            "follow_up_depth": "light",
+            "follow_up_depth": "moderate",
             "criteria": [{ "name": "Depth", "description": "Real experience", "weight": 5 }],
             "questions": [
                 { "section": "Kafka", "kind": "open_ended", "difficulty": "medium",
@@ -244,7 +244,7 @@ impl App {
     /// Creates and publishes an interview from question objects.
     pub async fn interview(&self, account: &Account, questions: Value, settings: Value) -> Value {
         let mut all = json!({
-            "ai_name": "Eva", "ai_tone": "friendly", "follow_up_depth": "light", "chat_enabled": true,
+            "ai_name": "Eva", "ai_tone": "friendly", "follow_up_depth": "moderate", "chat_enabled": true,
             "voice_enabled": true, "video_enabled": true,
         });
         all.as_object_mut().unwrap().extend(settings.as_object().cloned().unwrap_or_default());

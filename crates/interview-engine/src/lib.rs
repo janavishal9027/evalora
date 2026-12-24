@@ -8,6 +8,7 @@ mod prompt;
 mod resume;
 mod turn;
 
+pub use evalora_ai::Piece;
 pub use evaluate::{Evaluation, EvaluationInput, TranscriptLine, describe_answer, evaluate};
 pub use generate::generate_interview;
 pub use practice::{PracticeContext, coach, suggest_answer};

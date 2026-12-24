@@ -8,12 +8,45 @@ use uuid::Uuid;
 
 use crate::{Db, DbError, Result, Scope, all, changed, json_rows, like, maybe, new_id};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Sort {
-    #[default]
-    Newest,
-    Oldest,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    Created,
     Title,
+    Status,
+    Access,
+    Channels,
+    Questions,
+    Sessions,
+}
+
+impl SortBy {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Title => "title",
+            Self::Status => "status",
+            Self::Access => "access",
+            Self::Channels => "channels",
+            Self::Questions => "questions",
+            Self::Sessions => "sessions",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+impl Sort {
+    pub const NEWEST: Self = Self { by: SortBy::Created, descending: true };
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self::NEWEST
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +55,9 @@ pub struct InterviewFilter {
     pub project_id: Option<Uuid>,
     pub status: Option<InterviewStatus>,
     pub kind: Option<InterviewKind>,
+    /// Only interviews created in the last so many days.
+    pub days: Option<i32>,
+    pub invite_only: Option<bool>,
     pub sort: Sort,
     pub limit: i64,
     pub offset: i64,
@@ -41,6 +77,7 @@ pub struct QuestionFilter {
 }
 
 /// Columns of `InterviewSummary`, from interviews `i`, settings `s` and project `p`.
+/// Someone who was invited counts as a session before they start, as on the interview's page.
 macro_rules! summary_columns {
     () => {
         "i.id, i.project_id, p.name AS project_name, i.title, i.description, i.kind, i.status, i.public_slug,
@@ -48,7 +85,9 @@ macro_rules! summary_columns {
          array_remove(ARRAY[CASE WHEN s.chat_enabled THEN 'chat' END, CASE WHEN s.voice_enabled THEN 'voice' END,
                             CASE WHEN s.video_enabled THEN 'video' END], NULL) AS channels,
          (SELECT count(*) FROM interview_questions q WHERE q.interview_id = i.id AND q.removed_at IS NULL) AS questions,
-         (SELECT count(*) FROM interview_sessions x WHERE x.interview_id = i.id AND NOT x.is_preview) AS sessions,
+         (SELECT count(*) FROM interview_sessions x WHERE x.interview_id = i.id AND NOT x.is_preview)
+         + (SELECT count(*) FROM candidate_invitations v WHERE v.interview_id = i.id AND v.revoked_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM interview_sessions x WHERE x.invitation_id = v.id)) AS sessions,
          (SELECT avg(r.overall_score) FROM evaluation_reports r JOIN interview_sessions x ON x.id = r.session_id
           WHERE x.interview_id = i.id AND NOT x.is_preview) AS average_score"
     };
@@ -76,13 +115,8 @@ macro_rules! interview_select {
 
 impl Db {
     pub async fn interviews(&self, scope: Scope, filter: &InterviewFilter) -> Result<Page<InterviewSummary>> {
-        let sort = match filter.sort {
-            Sort::Newest => "newest",
-            Sort::Oldest => "oldest",
-            Sort::Title => "title",
-        };
         let query = json_rows!(
-            "SELECT ",
+            "SELECT * FROM (SELECT ",
             summary_columns!(),
             " FROM interviews i
              JOIN interview_settings s ON s.interview_id = i.id
@@ -93,9 +127,17 @@ impl Db {
                AND ($5::uuid IS NULL OR i.project_id = $5)
                AND ($6::text IS NULL OR i.status = $6)
                AND ($7::text IS NULL OR i.kind = $7)
-             ORDER BY CASE WHEN $8 = 'title' THEN lower(i.title) END,
-                      CASE WHEN $8 = 'oldest' THEN i.created_at END, i.created_at DESC, i.id
-             LIMIT $9 OFFSET $10"
+               AND ($8::integer IS NULL OR i.created_at >= now() - make_interval(days => $8))
+               AND ($9::boolean IS NULL OR s.invite_only = $9)) x
+             ORDER BY CASE WHEN NOT $11 THEN CASE $10 WHEN 'title' THEN lower(title) WHEN 'status' THEN status
+                                                      WHEN 'channels' THEN array_to_string(channels, ' ') END END,
+                      CASE WHEN $11 THEN CASE $10 WHEN 'title' THEN lower(title) WHEN 'status' THEN status
+                                                  WHEN 'channels' THEN array_to_string(channels, ' ') END END DESC,
+                      CASE $10 WHEN 'created' THEN EXTRACT(EPOCH FROM created_at) WHEN 'questions' THEN questions
+                               WHEN 'sessions' THEN sessions WHEN 'access' THEN invite_only::integer END
+                          * CASE WHEN $11 THEN -1 ELSE 1 END,
+                      created_at DESC, id
+             LIMIT $12 OFFSET $13"
         );
         let items = all(
             query
@@ -106,7 +148,10 @@ impl Db {
                 .bind(filter.project_id)
                 .bind(filter.status.map(InterviewStatus::as_str))
                 .bind(filter.kind.map(InterviewKind::as_str))
-                .bind(sort)
+                .bind(filter.days)
+                .bind(filter.invite_only)
+                .bind(filter.sort.by.as_str())
+                .bind(filter.sort.descending)
                 .bind(filter.limit)
                 .bind(filter.offset),
             &self.pool,
@@ -114,11 +159,14 @@ impl Db {
         .await?;
         let total = sqlx::query_scalar(
             "SELECT count(*) FROM interviews i JOIN project_roles($1, $2) a ON a.project_id = i.project_id
+             JOIN interview_settings s ON s.interview_id = i.id
              WHERE i.organization_id = $1 AND a.role = ANY($3)
                AND ($4 = '%%' OR i.title ILIKE $4 OR i.job_title ILIKE $4 OR i.description ILIKE $4)
                AND ($5::uuid IS NULL OR i.project_id = $5)
                AND ($6::text IS NULL OR i.status = $6)
-               AND ($7::text IS NULL OR i.kind = $7)",
+               AND ($7::text IS NULL OR i.kind = $7)
+               AND ($8::integer IS NULL OR i.created_at >= now() - make_interval(days => $8))
+               AND ($9::boolean IS NULL OR s.invite_only = $9)",
         )
         .bind(scope.organization_id)
         .bind(scope.viewer)
@@ -127,6 +175,8 @@ impl Db {
         .bind(filter.project_id)
         .bind(filter.status.map(InterviewStatus::as_str))
         .bind(filter.kind.map(InterviewKind::as_str))
+        .bind(filter.days)
+        .bind(filter.invite_only)
         .fetch_one(&self.pool)
         .await?;
         Ok(Page { items, total })
@@ -388,7 +438,8 @@ async fn write_interview(
     sqlx::query(
         "UPDATE interview_settings SET ai_name = $2, ai_persona = $3, ai_tone = $4, follow_up_depth = $5,
                 target_minutes = $6, chat_enabled = $7, voice_enabled = $8, video_enabled = $9, invite_only = $10,
-                recording_enabled = $11, integrity_enabled = $12, require_fullscreen = $13
+                recording_enabled = $11, integrity_enabled = $12, require_fullscreen = $13,
+                anti_cheating_enabled = $14
          WHERE interview_id = $1",
     )
     .bind(id)
@@ -404,6 +455,7 @@ async fn write_interview(
     .bind(settings.recording_enabled)
     .bind(settings.integrity_enabled)
     .bind(settings.require_fullscreen)
+    .bind(settings.anti_cheating_enabled)
     .execute(&mut **tx)
     .await?;
 
@@ -451,14 +503,14 @@ async fn write_question(
 ) -> Result<Uuid> {
     const UPDATE: &str = "UPDATE interview_questions SET position = $4, section = $5, kind = $6, difficulty = $7,
             text = $8, description = $9, options = $10, expected_answer = $11, rubric = $12, follow_up_prompts = $13,
-            starter_language = $14, starter_code = $15, test_cases = $16,
+            starter_language = $14, starter_code = $15, test_cases = $16, is_required = $18,
             category_id = (SELECT id FROM question_categories WHERE id = $17 AND organization_id = $2)
         WHERE id = $1 AND organization_id = $2 AND interview_id IS NOT DISTINCT FROM $3 AND removed_at IS NULL";
     const INSERT: &str = "INSERT INTO interview_questions (id, organization_id, interview_id, position, section, kind,
             difficulty, text, description, options, expected_answer, rubric, follow_up_prompts, starter_language,
-            starter_code, test_cases, category_id)
+            starter_code, test_cases, category_id, is_required)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                (SELECT id FROM question_categories WHERE id = $17 AND organization_id = $2))";
+                (SELECT id FROM question_categories WHERE id = $17 AND organization_id = $2), $18)";
     let fresh = new_id();
     let attempts = question.id.map(|id| (UPDATE, id)).into_iter().chain([(INSERT, fresh)]);
     for (sql, id) in attempts {
@@ -480,6 +532,7 @@ async fn write_question(
             .bind(&question.starter_code)
             .bind(Json(&question.test_cases))
             .bind(question.category_id)
+            .bind(question.is_required)
             .execute(&mut **tx)
             .await?;
         if result.rows_affected() > 0 {

@@ -1,6 +1,7 @@
 mod answers;
 mod auth;
 mod candidates;
+mod documents;
 mod interviews;
 mod live;
 mod me;
@@ -13,13 +14,18 @@ mod questions;
 mod sessions;
 mod settings;
 
+use std::convert::Infallible;
+use std::time::Duration;
+
 use axum::body::Body as HttpBody;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router, middleware};
+use futures::{Stream, StreamExt, stream};
+use serde_json::Value;
 
 use crate::error::{ApiError, ApiResult};
 use crate::extract::ClientIp;
@@ -34,7 +40,7 @@ fn groups() -> Vec<(&'static str, Vec<Endpoint>)> {
         ("Organizations", organizations::endpoints()),
         ("Organization settings", settings::endpoints()),
         ("Projects", projects::endpoints()),
-        ("Interviews", interviews::endpoints()),
+        ("Interviews", [interviews::endpoints(), documents::endpoints()].into_iter().flatten().collect()),
         ("Questions", questions::endpoints()),
         ("Candidates", candidates::endpoints()),
         ("Sessions and reports", sessions::endpoints()),
@@ -97,6 +103,26 @@ async fn download(state: &AppState, key: &str, content_type: &str, name: &str) -
         .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))
         .body(HttpBody::from_stream(stream))
         .map_err(ApiError::internal)
+}
+
+const JSON_LINES: &str = "application/x-ndjson";
+
+fn wants_lines(headers: &HeaderMap) -> bool {
+    headers.get(header::ACCEPT).is_some_and(|accept| accept == JSON_LINES)
+}
+
+/// Sends one JSON value per line as they come. An empty line in every quiet
+/// stretch keeps proxies from closing the connection.
+fn json_lines(values: impl Stream<Item = Value> + Send + 'static) -> Response {
+    let lines = stream::unfold(Box::pin(values), |mut values| async {
+        let line = match tokio::time::timeout(Duration::from_secs(15), values.next()).await {
+            Ok(Some(value)) => format!("{value}\n"),
+            Ok(None) => return None,
+            Err(_) => "\n".into(),
+        };
+        Some((Ok::<_, Infallible>(line), values))
+    });
+    ([(header::CONTENT_TYPE, JSON_LINES)], HttpBody::from_stream(lines)).into_response()
 }
 
 /// The first file in a multipart form, with its name.

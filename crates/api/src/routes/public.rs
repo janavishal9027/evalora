@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use chrono::Utc;
 use evalora_database::{NewSession, PublicInvitation};
 use evalora_domain::api::{Interview, PublicInterview, SessionAccess, StartSession};
-use evalora_domain::{Channel, InterviewStatus, InvitationStatus, Validator};
+use evalora_domain::{InterviewStatus, InvitationStatus, Validator};
 use evalora_security::{hash_token, new_token};
 
 use crate::error::{ApiError, ApiResult};
@@ -55,12 +55,12 @@ async fn interview(
 
 /// Candidates agree to recording and monitoring before either can begin.
 fn check_consent(interview: &Interview, input: &StartSession) -> ApiResult<()> {
-    let settings = &interview.content.settings;
+    let terms = public_interview(interview, String::new());
     let mut validator = Validator::new();
-    validator.check(settings.allows(input.channel), "channel", "This interview doesn't offer this format.");
-    let records = settings.recording_enabled && input.channel != Channel::Chat;
+    let offered = terms.channels.contains(&input.channel);
+    validator.check(offered, "channel", "This interview doesn't offer this format.");
     validator.check(
-        input.consent || !(records || settings.integrity_enabled),
+        input.consent || !terms.needs_consent(input.channel),
         "consent",
         "Please confirm that you have read what is recorded and monitored.",
     );

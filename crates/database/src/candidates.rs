@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use evalora_domain::InvitationStatus;
-use evalora_domain::api::{Candidate, CandidateInput, CandidateInvitation, Page, SkippedRow};
+use evalora_domain::api::{Candidate, CandidateInput, CandidateInvitation, ImportResult, Page, SkippedRow};
+use evalora_domain::{InvitationStatus, Progress};
 use sqlx::PgTransaction;
 use uuid::Uuid;
 
@@ -21,6 +21,35 @@ pub struct NewInvitation {
     pub token_cipher: Vec<u8>,
     pub expires_at: DateTime<Utc>,
     pub mail: Option<Mail>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParticipantFilter {
+    pub search: String,
+    pub status: Option<Progress>,
+    /// Only people who were invited or started in the last so many days.
+    pub days: Option<i32>,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Someone on an interview's list, before their invitation and session are read.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ParticipantRow {
+    pub name: String,
+    pub email: String,
+    #[sqlx(try_from = "String")]
+    pub status: Progress,
+    pub added_at: DateTime<Utc>,
+    pub invitation_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct ParticipantTotals {
+    pub sessions: i64,
+    pub completed: i64,
+    pub average_seconds: Option<f64>,
 }
 
 /// What an invitation link resolves to.
@@ -47,7 +76,85 @@ macro_rules! invitation_json {
     };
 }
 
+/// Everyone invited to interview `$1` or answering it from the public link. A
+/// withdrawn invitation stays only when it was used. Previews are left out.
+macro_rules! people {
+    () => {
+        "(SELECT c.name, c.email, COALESCE(s.status, 'not_started') AS status, v.created_at AS added_at,
+                 COALESCE(s.started_at, v.created_at) AS latest, v.id AS invitation_id, s.id AS session_id,
+                 s.active_seconds
+          FROM candidate_invitations v JOIN candidates c ON c.id = v.candidate_id
+          LEFT JOIN interview_sessions s ON s.invitation_id = v.id
+          WHERE v.interview_id = $1 AND (v.revoked_at IS NULL OR s.id IS NOT NULL)
+          UNION ALL
+          SELECT s.participant_name, s.participant_email, s.status, s.started_at, s.started_at, NULL, s.id,
+                 s.active_seconds
+          FROM interview_sessions s
+          WHERE s.interview_id = $1 AND s.invitation_id IS NULL AND NOT s.is_preview) x"
+    };
+}
+
+macro_rules! people_where {
+    () => {
+        " WHERE ($2 = '%%' OR name ILIKE $2 OR email ILIKE $2) AND ($3::text IS NULL OR status = $3)
+            AND ($4::integer IS NULL OR latest >= now() - make_interval(days => $4))"
+    };
+}
+
 impl Db {
+    /// One page of an interview's participants, latest first, and how many match.
+    pub async fn participants(
+        &self,
+        interview: Uuid,
+        filter: &ParticipantFilter,
+    ) -> Result<Page<ParticipantRow>> {
+        let sql = concat!(
+            "SELECT name, email, status, added_at, invitation_id, session_id FROM ",
+            people!(),
+            people_where!(),
+            " ORDER BY latest DESC, COALESCE(invitation_id, session_id) LIMIT $5 OFFSET $6"
+        );
+        let items = sqlx::query_as(sql)
+            .bind(interview)
+            .bind(like(&filter.search))
+            .bind(filter.status.map(Progress::as_str))
+            .bind(filter.days)
+            .bind(filter.limit)
+            .bind(filter.offset)
+            .fetch_all(&self.pool)
+            .await?;
+        let total = sqlx::query_scalar(concat!("SELECT count(*) FROM ", people!(), people_where!()))
+            .bind(interview)
+            .bind(like(&filter.search))
+            .bind(filter.status.map(Progress::as_str))
+            .bind(filter.days)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(Page { items, total })
+    }
+
+    /// Counts everyone, whatever the list is filtered by.
+    pub async fn participant_totals(&self, interview: Uuid) -> Result<ParticipantTotals> {
+        let sql = concat!(
+            "SELECT count(*) AS sessions, count(*) FILTER (WHERE status = 'completed') AS completed,
+                    (avg(active_seconds) FILTER (WHERE status = 'completed'))::double precision AS average_seconds
+             FROM ",
+            people!()
+        );
+        Ok(sqlx::query_as(sql).bind(interview).fetch_one(&self.pool).await?)
+    }
+
+    /// Withdrawn invitations come without a token, because their link no longer works.
+    pub async fn invitations_by_id(&self, ids: &[Uuid]) -> Result<Vec<InvitationRow>> {
+        let sql = concat!(
+            "SELECT CASE WHEN v.revoked_at IS NULL THEN v.token_cipher ELSE ''::bytea END AS token_cipher, ",
+            invitation_json!(),
+            " AS data FROM candidate_invitations v JOIN candidates c ON c.id = v.candidate_id
+             JOIN interviews i ON i.id = v.interview_id WHERE v.id = ANY($1)"
+        );
+        Ok(sqlx::query_as(sql).bind(ids).fetch_all(&self.pool).await?)
+    }
+
     pub async fn candidates(
         &self,
         scope: Scope,
@@ -115,33 +222,39 @@ impl Db {
         Ok(id)
     }
 
-    /// Imports rows, skipping people the organization already has.
+    /// Imports rows, leaving people the organization already has as they are.
     pub async fn import_candidates(
         &self,
         organization: Uuid,
         rows: &[(usize, CandidateInput)],
-    ) -> Result<(usize, Vec<SkippedRow>)> {
+    ) -> Result<ImportResult> {
         let mut tx = self.pool.begin().await?;
-        let mut skipped = Vec::new();
+        let mut result = ImportResult::default();
         for (row, input) in rows {
-            let known: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM candidates WHERE organization_id = $1 AND $2 <> '' AND lower(email) = lower($2))",
+            let known: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM candidates WHERE organization_id = $1 AND $2 <> '' AND lower(email) = lower($2)",
             )
             .bind(organization)
             .bind(input.email.trim())
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            if known {
-                skipped.push(SkippedRow {
-                    row: *row,
-                    reason: "A candidate with this email already exists.".into(),
-                });
-            } else {
-                insert_candidate(&mut tx, organization, input).await?;
+            let id = match known {
+                Some(id) => {
+                    let reason = "A candidate with this email already exists.".into();
+                    result.skipped.push(SkippedRow { row: *row, reason });
+                    id
+                }
+                None => {
+                    result.created += 1;
+                    insert_candidate(&mut tx, organization, input).await?
+                }
+            };
+            if !result.candidate_ids.contains(&id) {
+                result.candidate_ids.push(id);
             }
         }
         tx.commit().await?;
-        Ok((rows.len() - skipped.len(), skipped))
+        Ok(result)
     }
 
     pub async fn update_candidate(&self, id: Uuid, input: &CandidateInput) -> Result<()> {

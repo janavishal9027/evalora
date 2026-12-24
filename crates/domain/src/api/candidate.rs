@@ -73,7 +73,12 @@ pub struct CandidateInvitation {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct InviteCandidates {
+    #[serde(default)]
     pub candidate_ids: Vec<Uuid>,
+    /// People to add as candidates and invite at once. Someone whose email is
+    /// known already is invited as the candidate they are.
+    #[serde(default)]
+    pub people: Vec<CandidateInput>,
     pub expires_in_days: i64,
     /// Email each candidate that has an address.
     #[serde(default)]
@@ -81,13 +86,21 @@ pub struct InviteCandidates {
 }
 
 impl InviteCandidates {
+    /// How many can be invited in one request.
+    pub const MAX: usize = 200;
+
     pub fn validate(&self) -> Result<(), ValidationErrors> {
         let mut v = Validator::new();
         v.check(
-            (1..=200).contains(&self.candidate_ids.len()),
+            (1..=Self::MAX).contains(&(self.candidate_ids.len() + self.people.len())),
             "candidate_ids",
-            "Choose 1 to 200 candidates.",
+            format!("Choose 1 to {} candidates.", Self::MAX),
         );
+        for (row, person) in self.people.iter().enumerate() {
+            for (field, message) in person.validate().err().into_iter().flatten() {
+                v.check(false, format!("people[{row}].{field}"), message);
+            }
+        }
         v.check((1..=90).contains(&self.expires_in_days), "expires_in_days", "Use 1 to 90 days.");
         v.finish()
     }
@@ -96,6 +109,9 @@ impl InviteCandidates {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ImportResult {
     pub created: usize,
+    /// Everyone in the file that is now a candidate, whether new or known before.
+    #[serde(default)]
+    pub candidate_ids: Vec<Uuid>,
     /// Rows that were not imported, with the reason.
     pub skipped: Vec<SkippedRow>,
 }

@@ -168,6 +168,143 @@ async fn a_turn_streams_words_then_the_new_state(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn a_draft_streams_while_the_model_writes(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+    let settings = json!({
+        "ai_name": "Evalora", "ai_tone": "formal", "follow_up_depth": "light", "chat_enabled": true,
+        "voice_enabled": false, "video_enabled": false, "invite_only": true, "anti_cheating_enabled": true,
+    });
+    let brief = json!({
+        "project_id": ana.project, "brief": "Java backend", "language": "en", "target_minutes": 20,
+        "resume_text": "Built a ledger at Acme", "settings": settings,
+    });
+    let generate = format!("/orgs/{}/interviews/generate", ana.org);
+    let request = app.request(Method::POST, &generate, &ana.token);
+    let response = request.header("accept", "application/x-ndjson").json(&brief).send().await.unwrap();
+    assert_eq!(response.headers()["content-type"], "application/x-ndjson");
+    let body = response.text().await.unwrap();
+    let lines: Vec<Value> = body.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let written: String = lines.iter().filter_map(|line| line["delta"].as_str()).collect();
+    assert!(serde_json::from_str::<Value>(&written).unwrap()["questions"].is_array(), "{written}");
+    let draft = &lines.last().unwrap()["interview"];
+    assert_eq!(draft["title"], "Java Backend Developer");
+    for (setting, value) in [
+        ("ai_tone", json!("formal")),
+        ("follow_up_depth", json!("light")),
+        ("target_minutes", json!(20)),
+        ("voice_enabled", json!(false)),
+        ("anti_cheating_enabled", json!(true)),
+    ] {
+        assert_eq!(draft["settings"][setting], value, "the chosen settings are kept");
+    }
+    assert!(app.prompts.lock().unwrap().iter().any(|p| p.to_string().contains("Built a ledger at Acme")));
+
+    let mut no_channel = brief.clone();
+    no_channel["settings"]["chat_enabled"] = json!(false);
+    assert_eq!(app.status(Method::POST, &generate, &ana.token, no_channel).await, 422);
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn people_are_added_and_followed_on_the_interview(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let mut optional = question("Anything else?");
+    optional["is_required"] = json!(false);
+    let interview = app.interview(&ana, json!([question("Q"), optional]), json!({})).await;
+    assert_eq!(
+        (&interview["questions"][0]["is_required"], &interview["questions"][1]["is_required"]),
+        (&json!(true), &json!(false))
+    );
+    let id = interview["id"].as_str().unwrap();
+    let known = json!({ "name": "Cam", "email": "cam@example.com" });
+    let known = app.post(&format!("/orgs/{}/candidates", ana.org), &ana.token, known).await;
+
+    // One new person, and one who is a candidate already.
+    let people =
+        json!([{ "name": "Dee", "email": "dee@example.com" }, { "name": "C.", "email": "CAM@example.com" }]);
+    let add = json!({ "people": people, "expires_in_days": 7, "send_email": true });
+    let invitations = app.post(&format!("/interviews/{id}/invitations"), &ana.token, add.clone()).await;
+    assert_eq!(invitations.as_array().unwrap().len(), 2);
+    app.mailed_link("dee@example.com", "/invite/").await;
+    let bad = json!({ "people": [{ "name": "", "email": "nope" }], "expires_in_days": 7 });
+    let (status, body) =
+        app.call(Method::POST, &format!("/interviews/{id}/invitations"), &ana.token, bad).await;
+    assert_eq!(status, 422);
+    assert!(body["error"]["fields"]["people[0].email"].is_string(), "{body}");
+
+    // Someone else uses the public link and finishes.
+    let sessions = format!("/public/interviews/{}/sessions", interview["public_slug"].as_str().unwrap());
+    let access = app.post(&sessions, "", json!({ "name": "Walter", "channel": "chat" })).await;
+    app.post("/live/complete", access["token"].as_str().unwrap(), Value::Null).await;
+
+    let path = format!("/interviews/{id}/participants");
+    let list = app.get(&path, &ana.token).await;
+    assert_eq!((&list["sessions"], &list["completed"], &list["total"]), (&json!(3), &json!(1), &json!(3)));
+    assert_eq!(
+        (&list["items"][0]["name"], &list["items"][0]["status"]),
+        (&json!("Walter"), &json!("completed"))
+    );
+    assert_eq!(list["items"][0]["session"]["id"], access["session_id"]);
+    assert_eq!(list["items"][0]["invitation"], Value::Null);
+    let waiting = app.get(&format!("{path}?status=not_started&search=cam&days=7"), &ana.token).await;
+    assert_eq!(
+        (&waiting["total"], &waiting["sessions"]),
+        (&json!(1), &json!(3)),
+        "totals ignore the filters"
+    );
+    let cam = &waiting["items"][0];
+    assert_eq!((&cam["name"], &cam["session"]), (&json!("Cam"), &Value::Null));
+    assert_eq!(cam["invitation"]["candidate_id"], known["id"]);
+    let link = cam["invitation"]["link"].as_str().unwrap();
+    app.get(&format!("/public/invitations/{}", link.rsplit('/').next().unwrap()), "").await;
+
+    let listed = app.get(&format!("/orgs/{}/interviews?sort=-sessions&days=1", ana.org), &ana.token).await;
+    assert_eq!((&listed["total"], &listed["items"][0]["sessions"]), (&json!(1), &json!(3)));
+    let invite_only = app.get(&format!("/orgs/{}/interviews?invite_only=true", ana.org), &ana.token).await;
+    assert_eq!(invite_only["total"], 0);
+
+    // Practice stays with the interview it belongs to.
+    let practice = json!({ "interview_id": id, "channel": "chat" });
+    app.post("/practice-sessions", &ana.token, practice).await;
+    let practised = app.get(&format!("/practice-sessions?interview_id={id}"), &ana.token).await;
+    assert_eq!(practised["total"], 1);
+    let other = app.interview(&ana, json!([question("Q")]), json!({})).await;
+    let other = format!("/practice-sessions?interview_id={}", other["id"].as_str().unwrap());
+    assert_eq!(app.get(&other, &ana.token).await["total"], 0);
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn anti_cheating_is_announced_and_recorded(pool: PgPool) {
+    let app = App::start(pool).await;
+    let ana = app.register("Ana").await;
+    let settings = json!({ "anti_cheating_enabled": true, "recording_enabled": true });
+    let interview = app.interview(&ana, json!([question("Q")]), settings).await;
+    let public = format!("/public/interviews/{}", interview["public_slug"].as_str().unwrap());
+    let page = app.get(&public, "").await;
+    assert_eq!((&page["anti_cheating_enabled"], &page["integrity_enabled"]), (&json!(true), &json!(true)));
+    let start = |consent: bool| json!({ "name": "Cam", "channel": "chat", "consent": consent });
+    let sessions = format!("{public}/sessions");
+    assert_eq!(app.status(Method::POST, &sessions, "", start(false)).await, 422, "even for typed answers");
+    let access = app.post(&sessions, "", start(true)).await;
+    let session = access["token"].as_str().unwrap();
+    app.post("/live/turns", session, json!({})).await;
+    for kind in ["paste_blocked", "multiple_screens"] {
+        app.post("/live/events", session, json!({ "kind": kind })).await;
+    }
+    let upload = app
+        .request(Method::POST, "/live/recordings?kind=screen", session)
+        .header("content-type", "video/webm")
+        .body(&b"\x1a\x45\xdf\xa3data"[..]);
+    assert_eq!(upload.send().await.unwrap().status(), 201);
+    let path = format!("/sessions/{}", access["session_id"].as_str().unwrap());
+    let detail = app.get(&path, &ana.token).await;
+    assert_eq!(detail["events"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["recordings"][0]["kind"], "screen");
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
 async fn coding_choices_events_and_recordings(pool: PgPool) {
     let app = App::start(pool).await;
     let ana = app.register("Ana").await;

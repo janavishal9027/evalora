@@ -130,6 +130,7 @@ async fn outsiders_see_nothing_and_roles_are_enforced(pool: PgPool) {
     let private = [
         format!("/interviews/{id}"),
         format!("/interviews/{id}/invitations"),
+        format!("/interviews/{id}/participants"),
         format!("/orgs/{}/interviews", ana.org),
         format!("/orgs/{}/dashboard", ana.org),
         format!("/orgs/{}/members", ana.org),
@@ -151,6 +152,8 @@ async fn outsiders_see_nothing_and_roles_are_enforced(pool: PgPool) {
     assert_eq!(app.status(Method::GET, &format!("/interviews/{id}"), &member.token, Value::Null).await, 200);
     assert_eq!(app.status(Method::GET, &session, &member.token, Value::Null).await, 403);
     assert_eq!(app.status(Method::GET, &candidate, &member.token, Value::Null).await, 403);
+    let people = format!("/interviews/{id}/participants");
+    assert_eq!(app.status(Method::GET, &people, &member.token, Value::Null).await, 403);
     let reviewer = join(&app, &ana, "Rev", "reviewer").await;
     assert_eq!(app.status(Method::GET, &session, &reviewer.token, Value::Null).await, 200);
     assert_eq!(
@@ -265,6 +268,35 @@ async fn providers_cannot_reach_internal_addresses(pool: PgPool) {
     }
 }
 
+/// The server may allow private addresses for AI providers. Links to pages never get them.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn linked_pages_cannot_be_internal(pool: PgPool) {
+    let app = App::start_with(pool, |config, _| config.allow_private_ai_hosts = true).await;
+    let ana = app.register("Ana").await;
+    let path = format!("/orgs/{}/documents/link", ana.org);
+    // The last one looks like a public name, and only resolving it shows where it leads.
+    for url in [
+        "http://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1/",
+        "https://localhost/",
+        "https://[::1]/",
+        "file:///etc/passwd",
+        &app.url,
+        "https://localhost./",
+    ] {
+        let (status, body) = app.call(Method::POST, &path, &ana.token, json!({ "url": url })).await;
+        assert_eq!(status, 422, "{url}: {body}");
+        assert!(body["error"]["fields"]["url"].is_string(), "{url}: {body}");
+    }
+    let eve = app.register("Eve").await;
+    let url = json!({ "url": "https://example.com" });
+    assert_eq!(app.status(Method::POST, &path, &eve.token, url).await, 404, "members only");
+    let part = reqwest::multipart::Part::bytes(&b"not a pdf"[..]).file_name("job.pdf");
+    let form = reqwest::multipart::Form::new().part("file", part);
+    let upload = app.request(Method::POST, &format!("/orgs/{}/documents/text", ana.org), &ana.token);
+    assert_eq!(upload.multipart(form).send().await.unwrap().status(), 400);
+}
+
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
 async fn uploads_imports_and_headers(pool: PgPool) {
     let app = App::start(pool).await;
@@ -278,6 +310,7 @@ async fn uploads_imports_and_headers(pool: PgPool) {
     let response = upload(format!("/orgs/{}/candidates/import", ana.org), "people.csv", csv).await.unwrap();
     let result: Value = response.json().await.unwrap();
     assert_eq!((&result["created"], result["skipped"].as_array().unwrap().len()), (&json!(1), 2), "{result}");
+    assert_eq!(result["candidate_ids"].as_array().unwrap().len(), 1);
     let list = app.get(&format!("/orgs/{}/candidates?search=cam", ana.org), &ana.token).await;
     let resume = format!("/candidates/{}/resume", list["items"][0]["id"].as_str().unwrap());
     assert_eq!(upload(resume, "cv.pdf", b"<script>alert(1)</script>").await.unwrap().status(), 400);

@@ -156,7 +156,7 @@ pub const TEMPLATES: &[Template] = &[
         kind: InterviewKind::Hr,
         objective: "Decide whether the candidate meets the role's basic requirements and should move forward.",
         tone: Tone::Friendly,
-        depth: FollowUpDepth::Light,
+        depth: FollowUpDepth::Moderate,
         minutes: 20,
         criteria: &[
             ("Role fit", "Background matches the role's core requirements."),

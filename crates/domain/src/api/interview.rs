@@ -31,6 +31,9 @@ pub struct InterviewSettings {
     pub integrity_enabled: bool,
     #[serde(default)]
     pub require_fullscreen: bool,
+    /// Camera, microphone and screen sharing are mandatory, and pasting from outside is blocked.
+    #[serde(default)]
+    pub anti_cheating_enabled: bool,
 }
 
 impl Default for InterviewSettings {
@@ -48,6 +51,7 @@ impl Default for InterviewSettings {
             recording_enabled: false,
             integrity_enabled: false,
             require_fullscreen: false,
+            anti_cheating_enabled: false,
         }
     }
 }
@@ -64,6 +68,11 @@ impl InterviewSettings {
     pub fn channels(&self) -> Vec<Channel> {
         Channel::ALL.iter().copied().filter(|c| self.allows(*c)).collect()
     }
+
+    /// Anti-cheating rests on integrity events, so it always notes them.
+    pub fn notes_events(&self) -> bool {
+        self.integrity_enabled || self.anti_cheating_enabled
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -77,6 +86,10 @@ pub struct Criterion {
 
 fn one() -> i32 {
     1
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -124,6 +137,9 @@ pub struct QuestionInput {
     pub starter_code: String,
     #[serde(default)]
     pub test_cases: Vec<TestCase>,
+    /// Candidates may skip an optional question. It is scored only when answered.
+    #[serde(default = "yes")]
+    pub is_required: bool,
 }
 
 impl Default for QuestionInput {
@@ -143,6 +159,7 @@ impl Default for QuestionInput {
             starter_language: String::new(),
             starter_code: String::new(),
             test_cases: Vec::new(),
+            is_required: true,
         }
     }
 }
@@ -354,9 +371,15 @@ pub struct GenerateRequest {
     pub kind: Option<InterviewKind>,
     #[serde(default)]
     pub job_description: String,
+    /// The candidate the interview is for, so that questions fit their experience.
+    #[serde(default)]
+    pub resume_text: String,
     #[serde(default)]
     pub target_minutes: Option<i32>,
     pub language: String,
+    /// The draft gets exactly these. Without them, the AI picks a tone and a follow-up depth.
+    #[serde(default)]
+    pub settings: Option<InterviewSettings>,
     /// An existing draft to revise according to the brief.
     #[serde(default)]
     pub revise: Option<Box<InterviewInput>>,
@@ -366,15 +389,39 @@ impl GenerateRequest {
     pub fn validate(&self) -> Result<(), ValidationErrors> {
         let mut v = Validator::new();
         v.required(&self.brief, "brief", 4_000)
-            .length(&self.job_description, "job_description", 20_000)
+            .length(&self.job_description, "job_description", DocumentText::MAX)
+            .length(&self.resume_text, "resume_text", DocumentText::MAX)
             .required(&self.language, "language", 20);
         v.check(
             self.target_minutes.is_none_or(|m| (5..=240).contains(&m)),
             "target_minutes",
             "Use 5 to 240 minutes.",
         );
+        let settings = self.settings.as_ref();
+        v.check(
+            settings.is_none_or(|settings| !settings.channels().is_empty()),
+            "channels",
+            "Turn on at least one channel.",
+        );
         v.finish()
     }
+}
+
+/// A web page to read, such as a job posting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ReadLink {
+    pub url: String,
+}
+
+/// Text read from a PDF or a web page. Nothing is stored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentText {
+    pub text: String,
+}
+
+impl DocumentText {
+    /// Characters kept. Longer documents are cut.
+    pub const MAX: usize = 20_000;
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

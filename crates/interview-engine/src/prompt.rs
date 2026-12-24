@@ -31,7 +31,8 @@ pub fn language_name(code: &str) -> &str {
 }
 
 pub fn question_line(index: usize, question: &QuestionInput) -> String {
-    let mut line = format!("{}. [{}] {}", index + 1, question.kind.label(), question.text.trim());
+    let optional = if question.is_required { "" } else { ", optional" };
+    let mut line = format!("{}. [{}{optional}] {}", index + 1, question.kind.label(), question.text.trim());
     if !question.description.trim().is_empty() {
         line.push_str(&format!(" ({})", question.description.trim()));
     }

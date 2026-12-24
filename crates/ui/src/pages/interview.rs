@@ -401,7 +401,7 @@ fn InviteDialog(interview: Uuid, onclose: EventHandler<()>, oninvite: EventHandl
                         busy: (action.busy)(),
                         disabled: chosen.read().is_empty(),
                         onclick: move |_| {
-                            let request = InviteCandidates { candidate_ids: chosen.peek().clone(), expires_in_days: days.peek().trim().parse().unwrap_or(0), send_email: send() };
+                            let request = InviteCandidates { candidate_ids: chosen.peek().clone(), people: Vec::new(), expires_in_days: days.peek().trim().parse().unwrap_or(0), send_email: send() };
                             if let Err(fields) = request.validate() {
                                 return action.reject(Failure::invalid(fields));
                             }

@@ -119,11 +119,11 @@ async fn import(
             }
         }
     }
-    let (created, duplicates) = state.db().import_candidates(org, &valid).await?;
-    skipped.extend(duplicates);
-    skipped.sort_by_key(|row| row.row);
+    let mut result = state.db().import_candidates(org, &valid).await?;
+    result.skipped.extend(skipped);
+    result.skipped.sort_by_key(|row| row.row);
     state.audit(&actor, Some(org), "candidates.imported", ("organization", Some(org))).await;
-    Ok(Json(ImportResult { created, skipped }))
+    Ok(Json(result))
 }
 
 async fn parse_resume(

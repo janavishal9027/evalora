@@ -389,6 +389,16 @@ impl Db {
         Ok(Page { items, total })
     }
 
+    pub async fn sessions_by_id(&self, ids: &[Uuid]) -> Result<Vec<SessionSummary>> {
+        let query = json_rows!(
+            "SELECT ",
+            summary_columns!(),
+            " FROM interview_sessions s JOIN interviews i ON i.id = s.interview_id
+             LEFT JOIN evaluation_reports r ON r.session_id = s.id WHERE s.id = ANY($1)"
+        );
+        all(query.bind(ids), &self.pool).await
+    }
+
     pub async fn session_detail(&self, id: Uuid) -> Result<SessionDetail> {
         let summary = json_rows!(
             "SELECT ",

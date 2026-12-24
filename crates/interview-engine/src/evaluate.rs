@@ -78,6 +78,7 @@ const SYSTEM: &str = "You assess interview transcripts for a hiring team. A pers
 
 Scoring, from 0 to 10:
 - 9-10: complete, specific and well reasoned. 7-8: solid with small gaps. 4-6: partly correct or thin. 1-3: mostly wrong, vague or off topic. 0: no attempt.
+- Never hold an unanswered optional question against the candidate.
 - Use null when the transcript does not contain enough to judge. Never guess.
 - Judge content against the expected answer and rubric. Other correct answers earn full marks.
 
@@ -131,10 +132,11 @@ fn prompt(input: &EvaluationInput<'_>) -> String {
 
 fn describe_question(input: &EvaluationInput<'_>, index: usize, question: &QuestionInput) -> String {
     let mut text = format!(
-        "{}. [{}, {}] {}",
+        "{}. [{}, {}{}] {}",
         index + 1,
         question.kind.label(),
         question.difficulty.label(),
+        if question.is_required { "" } else { ", optional" },
         question.text
     );
     if question.kind.is_choice() {
@@ -215,7 +217,11 @@ fn assemble(input: &EvaluationInput<'_>, output: Output, model: String) -> Evalu
         if !spoke && answer.is_none() {
             // Whatever the model says, an unanswered question has no evidence.
             score = None;
-            feedback = "Not answered.".into();
+            feedback = if question.is_required {
+                "Not answered.".into()
+            } else {
+                "Not answered. This question was optional.".into()
+            };
         } else if let Some(answer) = answer.filter(|a| !a.selected_options.is_empty())
             && let Some(grade) = grade_choice(&question.options, &answer.selected_options)
         {

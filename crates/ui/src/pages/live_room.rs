@@ -1081,6 +1081,7 @@ mod tests {
             starter_language: "python".into(),
             starter_code: "print()".into(),
             sample_cases: Vec::new(),
+            is_required: true,
         };
         assert!(question_start(&Answer::default(), "print()", "python", &question));
         assert!(!question_start(&Answer::default(), "print(1)", "python", &question));
