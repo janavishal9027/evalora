@@ -1,9 +1,11 @@
-//! Reads candidates from spreadsheets and text from resumes.
+//! Reads candidates from spreadsheets, and text from PDFs and web pages.
 
 mod contact;
+mod html;
 mod sheet;
 
 pub use contact::find_contact_details;
+pub use html::html_text;
 pub use sheet::{MAX_ROWS, ParsedRow, read_candidates};
 
 #[derive(Debug, thiserror::Error)]
