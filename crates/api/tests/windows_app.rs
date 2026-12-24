@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::browser::Browser;
-use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
+use chromiumoxide::cdp::browser_protocol::emulation::{
+    SetDeviceMetricsOverrideParams, SetFocusEmulationEnabledParams,
+};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     InsertTextParams, MouseButton,
@@ -51,7 +53,7 @@ window.__find = (kind, name) => {
     return all("input,textarea,select").find((e) => e.ariaLabel === name || e.placeholder === name);
   }
   const named = (e) => clean(e.ariaLabel) || clean(e.innerText);
-  const items = all("button,a,[role=button],summary,label,[role=menuitem]");
+  const items = all("button,a,[role=button],summary,label,[role=menuitem],input[type=radio],input[type=checkbox]");
   return items.find((e) => named(e) === name) ?? items.find((e) => named(e).startsWith(name)) ?? items.find((e) => named(e).includes(name));
 };
 true"#;
@@ -491,27 +493,38 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
     tab.see("Key saved").await;
     assert_eq!(tab.js("document.documentElement.outerHTML.includes('sk-secret')").await, json!(false));
 
-    // Describe an interview, review what the AI wrote, and publish it.
+    // Describe an interview, refine what the AI wrote, and accept it.
     tab.click("New Interview").await;
-    tab.fill("Description", "A Java backend developer who knows Kafka").await;
+    tab.click("Tech Hiring").await;
     tab.shot("05-new-interview").await;
-    tab.click("Generate interview").await;
-    tab.see("Not saved yet.").await;
+    tab.fill("What kind of interview do you need?", "A Java backend developer who knows Kafka").await;
+    tab.click("Generate Interview").await;
+    tab.see("Assessment Criteria (1)").await;
     tab.shot("06-generated").await;
-    tab.click("Create interview").await;
-    tab.click("Publish").await;
-    tab.see("Published").await;
+    tab.fill("What to change", "Make the questions harder").await;
+    tab.click("Refine Questions").await;
+    tab.see("Questions updated.").await;
+    assert_eq!(app.prompts.lock().unwrap().len(), 2);
+    tab.click("Edit question 2").await;
+    tab.fill("Description (optional)", "Draw the main parts.").await;
+    tab.shot("06-editing").await;
+    tab.click("Done").await;
+    tab.see("Draw the main parts.").await;
+    tab.click("Accept & Create").await;
+    tab.see("Interview created!").await;
+    tab.see("Avg Duration").await;
     tab.shot("07-interview").await;
 
-    // Invite a candidate, who gets a personal link by email.
-    tab.click("Candidates").await;
-    tab.click("Invite candidates").await;
-    tab.fill("New candidate", "Cam Reyes").await;
-    tab.fill("Email", "cam@example.com").await;
+    // Add a candidate, who gets a personal link by email.
     tab.click("Add").await;
-    tab.shot("08-invite").await;
-    tab.click("Invite 1").await;
-    tab.see("Invited 1 candidate.").await;
+    tab.click("Create individually").await;
+    tab.fill("Name", "Cam Reyes").await;
+    tab.fill("Email", "cam@example.com").await;
+    tab.shot("08-add-session").await;
+    tab.click("Save and add").await;
+    tab.see("Session added").await;
+    tab.see("Not started").await;
+    tab.shot("08-added").await;
     let link = app.mailed_link("cam@example.com", "/invite/").await;
 
     // The candidate takes the interview in a tab of their own.
@@ -574,6 +587,115 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
 }
 
 /// Drags out a rectangle on the whiteboard.
+/// Everything about creating an interview that needs no AI.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs the Windows app"]
+async fn an_interview_made_by_hand(pool: PgPool) {
+    let app = start(pool).await;
+    let ana = app.register("Ana").await;
+    app.interview(&ana, json!([question("Why Rust?"), question("Why now?")]), json!({})).await;
+    let tab = Tab::open(&app.url).await;
+    sign_in(&tab, &ana.email).await;
+
+    // The basics. Channels depend on each other, and anti-cheating says what it means.
+    tab.click("New Interview").await;
+    tab.click("Manual").await;
+    tab.until("a title first", "__find('button', 'Create Interview')?.disabled").await;
+    tab.fill("Title", "Platform Engineer").await;
+    // The app draws the list of choices itself, with a mark at the current one.
+    tab.point("field", "Tone").await;
+    tab.until("the open list", "document.querySelector('select:open') !== null").await;
+    tab.shot("30-choices").await;
+    tab.enter().await;
+    tab.until("the closed list", "document.querySelector('select:open') === null").await;
+    tab.click("Voice").await;
+    let switches = "[...document.querySelectorAll('[role=switch]')].filter((e) => e.getClientRects().length)
+        .map((e) => e.ariaChecked).join()";
+    tab.until("only chat", &format!("{switches} === 'true,false,false,false'")).await;
+    tab.click("Voice").await;
+    tab.click("Enable Anti-Cheating").await;
+    tab.see("When enabled, interviewees will experience:").await;
+    tab.click("Enable Anti-Cheating").await;
+    tab.shot("30-manual").await;
+    tab.click("Create Interview").await;
+    tab.see("No questions yet").await;
+
+    // Questions and criteria save themselves.
+    tab.click("Add New").await;
+    tab.click("Done").await;
+    tab.see("This is required.").await;
+    tab.fill("Question text", "How do you roll back?").await;
+    tab.choose("Type", "Single Choice").await;
+    tab.fill("Option A", "Redeploy the last version").await;
+    tab.fill("Option B", "Wait").await;
+    tab.click("Option A is correct").await;
+    tab.shot("31-question").await;
+    tab.click("Done").await;
+    tab.click("Import Existing").await;
+    tab.click("Why Rust?").await;
+    tab.click("Why now?").await;
+    tab.shot("32-import").await;
+    tab.click("Import (2)").await;
+    tab.see("2 questions imported").await;
+    tab.click("Edit question 3").await;
+    tab.click("Move up").await;
+    tab.click("Delete question 1").await;
+    tab.see("Delete question?").await;
+    tab.click("Delete").await;
+    tab.see("Questions (2)").await;
+    tab.click("Add Criterion").await;
+    tab.fill("Name of the criterion", "Judgement").await;
+    tab.click("Done").await;
+    tab.see("Assessment Criteria (1)").await;
+    tab.shot("33-content").await;
+    let path = format!("/orgs/{}/interviews?search=Platform", ana.org);
+    let id = app.get(&path, &ana.token).await["items"][0]["id"].as_str().unwrap().to_owned();
+    let start = Instant::now();
+    let stored = loop {
+        let stored = app.get(&format!("/interviews/{id}"), &ana.token).await;
+        if stored["criteria"].as_array().unwrap().len() == 1 {
+            break stored;
+        }
+        assert!(start.elapsed() < PATIENCE, "{stored}");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    };
+    let texts: Vec<_> = stored["questions"].as_array().unwrap().iter().map(|q| q["text"].clone()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert_ne!(texts[0], texts[1]);
+    assert!(texts.iter().all(|text| text != "How do you roll back?"), "{texts:?}");
+
+    // Settings wait for their button, and the link works at once.
+    tab.click("Settings").await;
+    tab.fill("AI Name", "Eva").await;
+    tab.see("You have unsaved changes.").await;
+    tab.click("Save Settings").await;
+    tab.see("Settings saved").await;
+    tab.click("Share").await;
+    tab.see("This interview is invite-only").await;
+    tab.shot("34-share").await;
+    tab.click("Create shareable link").await;
+    tab.see("Anyone with this link can start the interview.").await;
+    let stored = app.get(&format!("/interviews/{id}"), &ana.token).await;
+    assert_eq!(stored["settings"]["ai_name"], "Eva");
+    assert_eq!((&stored["status"], &stored["settings"]["invite_only"]), (&json!("published"), &json!(false)));
+    tab.click("Close").await;
+
+    // The list as a table, where several can be deleted at once.
+    tab.click("Interviews").await;
+    tab.see("Manage and review all interview templates").await;
+    tab.click("Table").await;
+    tab.click("Created").await;
+    tab.click("Select Platform Engineer").await;
+    tab.shot("35-table").await;
+    tab.click("Delete").await;
+    tab.see("Delete 1 interview?").await;
+    tab.click("Delete").await;
+    tab.see("1 interview deleted").await;
+    tab.gone("Platform Engineer").await;
+    tab.see("Backend").await;
+    finish(vec![tab]).await;
+}
+
 async fn draw(tab: &Tab) {
     let board = tab
         .until(
@@ -694,7 +816,18 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
         "[...document.querySelectorAll('video')].some((v) => v.videoWidth > 0 && !v.paused)",
     )
     .await;
+    // A shared screen is a second picture.
+    candidate.click("Share screen").await;
+    tab.until(
+        "the candidate's screen",
+        "[...document.querySelectorAll('video')].filter((v) => v.videoWidth > 0 && v.clientWidth > 0).length === 2",
+    )
+    .await;
     tab.shot("23-observer").await;
+    // A busy computer needs a while for the first picture of a recording.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    candidate.click("Stop sharing").await;
+    tab.until("only the camera", "document.querySelectorAll('video.hidden').length === 1").await;
 
     candidate.click("Skip question").await;
     candidate.see("Pick the queues").await;
@@ -710,13 +843,109 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     let sessions = app.get(&format!("/orgs/{}/sessions", ana.org), &ana.token).await;
     let detail =
         app.get(&format!("/sessions/{}", sessions["items"][0]["id"].as_str().unwrap()), &ana.token).await;
-    assert_eq!(detail["recordings"][0]["kind"], "video", "{detail}");
+    let recordings = detail["recordings"].as_array().unwrap();
+    for kind in ["video", "screen"] {
+        assert!(recordings.iter().any(|recording| recording["kind"] == kind), "{kind}: {detail}");
+    }
     assert_eq!(detail["answers"].as_array().unwrap().len(), 2);
     tab.goto(&format!("{}/sessions/{}", app.url, sessions["items"][0]["id"].as_str().unwrap())).await;
     tab.click("Part 1").await;
     tab.until("playback", "[...document.querySelectorAll('video')].some((v) => v.currentTime > 0)").await;
     tab.shot("25-recording").await;
     finish(vec![tab, candidate]).await;
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs the Windows app"]
+async fn an_interview_with_anti_cheating(pool: PgPool) {
+    let app = start(pool).await;
+    let ana = app.register("Ana").await;
+    app.add_provider(&ana).await;
+    let mut optional = question("What would you change?");
+    optional["is_required"] = json!(false);
+    let questions = json!([question("Describe a consumer you built."), optional]);
+    let settings = json!({ "anti_cheating_enabled": true, "recording_enabled": true });
+    let interview = app.interview(&ana, questions, settings).await;
+
+    // The start page names every rule first, for typed answers too.
+    let candidate = Tab::open(&format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap())).await;
+    // Windows of other tests take the focus, which would count as leaving.
+    candidate.page.execute(SetFocusEmulationEnabledParams::new(true)).await.unwrap();
+    candidate.fill("Your name", "Cam").await;
+    candidate.see("Your camera, microphone and screen are recorded.").await;
+    candidate.see("Pasting from outside is blocked.").await;
+    candidate.click("I understand and agree to this monitoring.").await;
+    candidate.shot("27-strict-consent").await;
+    candidate.click("Start interview").await;
+
+    // Nobody gets in without a screen, and part of one is not enough.
+    candidate.see("Camera: ready").await;
+    candidate.see("Entire screen: not shared yet").await;
+    assert_eq!(candidate.js("__find('button', 'Join interview').disabled").await, json!(true));
+    candidate
+        .js("const real = MediaStreamTrack.prototype.getSettings;
+            MediaStreamTrack.prototype.getSettings = function () {
+                MediaStreamTrack.prototype.getSettings = real; return { displaySurface: 'window' }; }; null")
+        .await;
+    candidate.click("Share screen").await;
+    candidate.see("That was only a window.").await;
+    candidate.shot("28-strict-lobby").await;
+    candidate.click("Share screen").await;
+    candidate.see("Entire screen: ready").await;
+    candidate.click("Join interview").await;
+    candidate.see("Describe a consumer you built.").await;
+    candidate.see("Your screen is shared").await;
+    candidate.see("Recording").await;
+
+    // Text from outside stays out. Text from the interview itself may be pasted.
+    let paste = |text: &str| {
+        format!(
+            "(() => {{ const clipboardData = new DataTransfer(); clipboardData.items.add({}, 'text/plain');
+               return __find('field', 'Your message').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData, bubbles: true, cancelable: true }})); }})()",
+            json!(text)
+        )
+    };
+    assert_eq!(candidate.js(&paste("An answer from elsewhere")).await, json!(false));
+    candidate.see("Pasting from outside the interview is blocked.").await;
+    candidate.fill("Your message", "My own words").await;
+    candidate
+        .js("document.activeElement.select(); document.activeElement.dispatchEvent(new ClipboardEvent('copy', { bubbles: true })); null")
+        .await;
+    assert_eq!(candidate.js(&paste("My own words\r\n")).await, json!(true));
+
+    // Leaving is noted and said. Without the screen, the interview waits.
+    candidate
+        .js("Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+            document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; null")
+        .await;
+    candidate.see("You have left the interview 1 time.").await;
+    candidate.shot("29-strict-left").await;
+    candidate.click("I understand, continue").await;
+    candidate.gone("You left the interview").await;
+    candidate.js("evalora.stop('screen'); null").await;
+    candidate.see("Share your screen to continue").await;
+    candidate.click("Share screen").await;
+    candidate.gone("Share your screen to continue").await;
+    candidate.click("Send").await;
+    candidate.see("Optional").await;
+    candidate.shot("29-strict-chat").await;
+    candidate.click("End").await;
+    candidate.click("End interview").await;
+    candidate.see("You can close Evalora.").await;
+
+    // The team sees both recordings and what was noted.
+    let sessions = app.get(&format!("/orgs/{}/sessions", ana.org), &ana.token).await;
+    let path = format!("/sessions/{}", sessions["items"][0]["id"].as_str().unwrap());
+    let detail = app.get(&path, &ana.token).await;
+    let kinds = |list: &str| -> Vec<String> {
+        detail[list].as_array().unwrap().iter().map(|item| item["kind"].as_str().unwrap().into()).collect()
+    };
+    let (recordings, events) = (kinds("recordings"), kinds("events"));
+    assert!(["video", "screen"].iter().all(|kind| recordings.iter().any(|own| own == kind)), "{detail}");
+    for event in ["paste_blocked", "page_hidden", "screen_share_off"] {
+        assert_eq!(events.iter().filter(|kind| *kind == event).count(), 1, "{event}: {events:?}");
+    }
+    finish(vec![candidate]).await;
 }
 
 /// What the fake microphone hears, over and over: two seconds of something
@@ -790,7 +1019,7 @@ async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
     tab.click("Practices").await;
     tab.click("Backend").await;
     tab.click("Record").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     tab.click("Stop recording").await;
     let answer = "__find('field', 'Your answer')?.value === 'I committed offsets manually.'";
     tab.until("the spoken answer", answer).await;
@@ -849,9 +1078,11 @@ async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
     let screens = [
         ("dashboard", "/dashboard".to_owned(), "Total Interviews"),
         ("interviews", "/interviews".into(), "Backend"),
-        ("new-interview", "/interviews/new".into(), "Generate interview"),
-        ("interview", format!("/interviews/{id}"), "Add question"),
-        ("interview-settings", format!("/interviews/{id}?tab=settings"), "Interview language"),
+        ("new-interview", "/interviews/new".into(), "Generate Interview"),
+        ("interview", format!("/interviews/{id}"), "Import Existing"),
+        ("interview-settings", format!("/interviews/{id}?tab=settings"), "Save Settings"),
+        ("interview-sessions", format!("/interviews/{id}?tab=sessions"), "Cam Reyes"),
+        ("interview-practices", format!("/interviews/{id}?tab=practices"), "In progress"),
         ("sessions", "/sessions".into(), "Cam Reyes"),
         ("candidates", "/sessions?tab=candidates".into(), "Add candidate"),
         ("session", path("/sessions", &session["id"]), "Your team's decision"),
@@ -869,11 +1100,13 @@ async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
         ("support", "/support".into(), "Common questions"),
         ("profile", "/profile".into(), "Signed-in devices"),
     ];
-    let tab = Tab::open(&app.url).await;
-    sign_in(&tab, &ana.email).await;
-    tab.size(width, height).await;
+    // The app reads the theme when someone signs in.
     let profile = json!({ "name": "Ana", "headline": "", "theme": theme });
     app.put("/me", &ana.token, profile).await;
+    let tab = Tab::open(&app.url).await;
+    sign_in(&tab, &ana.email).await;
+    tab.until("the theme", &format!("document.documentElement.dataset.theme === '{theme}'")).await;
+    tab.size(width, height).await;
     for (name, path, text) in &screens {
         tab.goto(&format!("{}{path}", app.url)).await;
         tab.see(text).await;
