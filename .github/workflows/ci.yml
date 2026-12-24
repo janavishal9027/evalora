@@ -22,7 +22,7 @@ jobs:
       matrix:
         # Phones, and the emulator that the test uses.
         target: [x86_64-linux-android]
-        attempt: [1, 2, 3, 4, 5, 6]
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -36,15 +36,16 @@ jobs:
           sha256sum --check --ignore-missing $name.sha256
           mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # The runner image has the Android SDK and NDK.
-      - name: Let a new theme close the window
-        if: matrix.attempt > 3
-        run: |
-          sed -i 's/assetsPaths|//' apps/mobile/android/AndroidManifest.xml
-          echo EXPECT_RESTART=1 >> "$GITHUB_ENV"
+      - name: Use the old storage
+        if: matrix.attempt == 4 || matrix.attempt == 5
+        run: cp tests/phone/browser.old.js crates/ui/src/browser.js
+      - name: Load the emoji font again
+        if: matrix.attempt > 5
+        run: sed -i '/<provider/,/<\/provider>/d' apps/mobile/android/AndroidManifest.xml
       - name: Build the app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          dx build --android --package evalora-mobile --target ${{ matrix.target }}
+          tests/explain.sh dx build --android --package evalora-mobile --target ${{ matrix.target }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
       - uses: actions/upload-artifact@v7

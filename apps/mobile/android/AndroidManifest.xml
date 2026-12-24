@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Replaces the manifest that `dx` generates, which can't set these three:
+<!-- Replaces the manifest that `dx` generates, which can't set these:
      launchMode, so a link reaches the running app and not a second copy of it;
      configChanges for everything that would otherwise close and reopen the window,
      such as another theme, font size or SIM card, in the middle of an interview;
-     allowBackup, which would copy the sign-in to the owner's cloud backup. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+     allowBackup, which would copy the sign-in to the owner's cloud backup;
+     the provider without EmojiCompat, which loads a font from Google Play services.
+     Android ends the app if they restart during that, and the web view has emoji. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -45,5 +48,12 @@
                 <data android:scheme="evalora" />
             </intent-filter>
         </activity>
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
+        </provider>
     </application>
 </manifest>

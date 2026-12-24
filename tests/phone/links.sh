@@ -4,7 +4,7 @@
 # Checks an app that is installed on the running emulator or simulator: a link
 # starts it, a second link reaches the open app, and both times it asks the
 # server in the link and draws the answer. On Android, also the Back button, a new
-# system theme, a second window and several first starts.
+# system theme, a second window, several first starts, and closing the app at once.
 set -euo pipefail
 cd "$(dirname "$0")"
 trap 'echo "links.sh stopped at line $LINENO: $BASH_COMMAND"' ERR
@@ -18,15 +18,15 @@ case "$platform" in
   android)
     # What an emulator calls the computer it runs on.
     host=10.0.2.2
-    open_link() { adb shell "am start -W ${2:-} -a android.intent.action.VIEW -d '$1'"; }
+    open_link() { adb shell "am start ${2:-} -a android.intent.action.VIEW -d '$1'"; }
     screen() { adb exec-out uiautomator dump /dev/tty | grep -oE '(text|package)="[^"]+"' | uniq; }
     phone_log() {
       adb logcat -d -b crash | tail -n 18 | note "Crashes"
       adb logcat -d -s RustStdoutStderr | grep -v glBind | tail -n 8 | note "Messages from Rust"
       adb logcat -d -s chromium | tail -n 8 | note "Messages from the page"
       # Such as "Killing ... depends on provider ... in dying proc".
-      adb logcat -d -b system | grep -E "ActivityManager.*($app|dying)" | head -n 14 | note "What Android did"
-      adb logcat -d -b events | grep -E "(am|wm)_[a-z_]+ *:.*$app" | head -n 18 | note "The app's events"
+      adb logcat -d -b system | grep -E "ActivityManager.*($app|dying)" | tail -n 14 | note "What Android did"
+      adb logcat -d -b events | grep -E "(am|wm)_[a-z_]+ *:.*$app" | tail -n 18 | note "The app's events"
     }
     windows() { adb shell dumpsys activity activities | grep -c "Hist .*$app"; }
     ;;
@@ -64,8 +64,12 @@ shows() {
   screen > "$work/text" 2> /dev/null && grep -q "$1" "$work/text"
 }
 
-arrives() {
+asks_for() {
   wait_for "the request" grep -q "/public/interviews/$1-link " "$work/requests"
+}
+
+arrives() {
+  asks_for "$1"
   wait_for "the message" shows "The $1 link arrived"
 }
 
@@ -76,7 +80,7 @@ trap 'kill %1' EXIT
 for name in first second; do
   open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2F$name-link"
   arrives "$name"
-  echo "::notice::$platform: the $name link arrived, sent by $(tail -n 1 "$work/requests")"
+  echo "::notice::$platform ($SECONDS s): the $name link arrived, sent by $(tail -n 1 "$work/requests")"
 done
 
 if [ "$(windows)" != 1 ]; then
@@ -87,7 +91,7 @@ fi
 if [ "$platform" = android ]; then
   adb shell input keyevent BACK
   arrives first
-  echo "::notice::android: the Back button returned to the first link"
+  echo "::notice::android ($SECONDS s): the Back button returned to the first link"
 
   # A theme changes the resources of every app. Android would open the window again
   # for that, and an interview would stop.
@@ -96,22 +100,17 @@ if [ "$platform" = android ]; then
     adb shell cmd overlay enable-exclusive --category "com.android.internal.systemui.navbar.$bar"
     sleep 5
   done
-  if [ -n "${EXPECT_RESTART:-}" ]; then
-    wait_for "the app to come back" shows 'Welcome back\|Sign in'
-    now=$(adb shell pidof "$app")
-    echo "::notice::android: process $process became $now, screen: $(tr '\n' ' ' < "$work/text")"
-    [ "$now" != "$process" ]
-  elif [ "$(adb shell pidof "$app")" != "$process" ] || ! shows "The first link arrived"; then
-    phone_log
+  if [ "$(adb shell pidof "$app")" != "$process" ] || ! shows "The first link arrived"; then
+    phone_log || true
     echo "android: a new theme restarted the app. Screen: $(tr '\n' ' ' < "$work/text")"
     exit 1
   fi
-  echo "::notice::android: the app stayed open while the theme changed"
+  echo "::notice::android ($SECONDS s): the app stayed open while the theme changed"
 
   # A window that replaces another one, which needs a new process.
   open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fagain-link" --activity-clear-task
   arrives again
-  echo "::notice::android: a second window replaced the first one"
+  echo "::notice::android ($SECONDS s): a second window replaced the first one"
 
   # The first start sets up the web view, so it is the one most likely to go wrong.
   for number in 1 2 3 4; do
@@ -119,11 +118,28 @@ if [ "$platform" = android ]; then
     open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fstart$number-link"
     arrives "start$number"
   done
-  echo "::notice::android: four more first starts worked"
+  echo "::notice::android ($SECONDS s): four more first starts worked"
 
-  if adb logcat -d -b crash | grep -q "$app"; then
-    phone_log
-    echo "android: the app crashed during the test"
+  # The app has only just saved which server the link belongs to.
+  adb shell pm clear "$app" > /dev/null
+  open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fsaved-link"
+  asks_for saved
+  adb shell am force-stop "$app"
+  adb shell am start -n "$app/dev.dioxus.main.MainActivity"
+  wait_for "the saved server" shows "$host:$port"
+  echo "::notice::android ($SECONDS s): the app remembered the server after it was closed at once"
+
+  for number in 1 2 3; do
+    adb shell pm clear "$app" > /dev/null
+    open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fstress$number-link"
+    for _ in 1 2 3 4 5 6 7 8; do adb shell am force-stop com.google.android.gms; sleep 1.5; done
+    arrives "stress$number"
+  done
+  echo "::notice::android ($SECONDS s): the app started while Play services kept restarting"
+
+  if adb logcat -d -b crash | grep "$app" || adb logcat -d -b system | grep "Killing .*:$app/.* depends on"; then
+    phone_log || true
+    echo "android: the app crashed during the test, or ended together with another one"
     exit 1
   fi
 fi

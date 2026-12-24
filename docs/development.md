@@ -78,7 +78,14 @@ EVALORA_APP=target/dx/evalora/debug/windows/app/evalora.exe \
 
 Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every screen. A failed test adds `failure-<test name>.png`. In CI, they are in the `screenshots` file of the `windows` job.
 
-`tests/phone/links.sh android` and `tests/phone/links.sh ios` check an app installed on a running emulator or simulator. They open two links and check that the app starts, asks the server in the link, and draws its answer. On Android, they also press Back, and then start the app four more times without its data, like after installing it.
+`tests/phone/links.sh android` and `tests/phone/links.sh ios` check an app installed on a running emulator or simulator. They open two links and check that the app starts, asks the server in the link, and draws its answer. On Android, they also check that:
+
+- Back returns to the first link;
+- the app stays open while the system's theme changes;
+- a second window can replace the first one;
+- the app starts four more times without its data, like after installing it;
+- it remembers what it saved just before it was closed;
+- Android recorded no crash.
 
 | Suite | Covers |
 |---|---|
@@ -88,7 +95,7 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 | `crates/api/tests/security.rs` | Access between organizations, token replay, browser sign-in, link pages, API key limits, consent, private addresses |
 | `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, a second link while the first is open, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone after the voice connection was lost and started again, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
 | `apps/desktop/src/instance.rs` | A second start hands its link to the open window |
-| `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing. Android: the Back button |
+| `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing. Android: the Back button, a change of theme, a second window, and what the app remembers |
 
 ## Conventions
 

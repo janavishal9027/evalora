@@ -79,10 +79,10 @@ rustup target add aarch64-linux-android
 dx build --android --release --package evalora-mobile --target aarch64-linux-android
 ```
 
-- Android 10 or newer is required.
+- Android 10 or newer is required. Building needs the Android 16 SDK platform (`platforms;android-36`).
 - The server address must be `https://`. Android's web view refuses the unencrypted WebSocket that voice and video use.
 - Google Play needs a signed bundle. Add an `[android.signing]` section to `apps/mobile/Dioxus.toml` on the build machine and don't commit it, because it holds passwords.
-- `dx` 0.7.12 always writes its own launcher icon. Replace the `mipmap` files in the generated project before publishing. It also targets Android 14, and Google Play may ask for a newer version: set `target_sdk` and `compile_sdk` in `apps/mobile/Dioxus.toml`, then check that the status bar doesn't cover the app.
+- `dx` 0.7.12 always writes its own launcher icon. Replace the `mipmap` files in the generated project before publishing. It also targets Android 14, and Google Play may ask for a newer version: set `target_sdk` in `apps/mobile/Dioxus.toml`, then check that the status bar doesn't cover the app.
 
 ## iOS
 

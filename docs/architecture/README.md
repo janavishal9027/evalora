@@ -143,6 +143,8 @@ Dioxus draws in the system's web view on all three platforms, so the same small 
 - **Windows** serves the app from `http://dioxus.index.html`, which WebView2 does not treat as secure. `apps/desktop` passes a switch that trusts exactly this address, or the microphone and camera would be refused.
 - **Speech recognition** is missing from all three web views. Without a speech-to-text provider, candidates type.
 - **Android** uses its own manifest and `MainActivity.kt`, in `apps/mobile/android`, for links, the Back button and downloads. The manifest also keeps one running copy of the app, and keeps the sign-in out of cloud backups.
+- **Android** can close the app's window and open it again, for example after a change of theme. Dioxus 0.7 can't follow: its Rust side belongs to the first window and ends the process with it. The manifest therefore says that the app handles every such change itself. If Android replaces the window anyway, `MainActivity.kt` starts the app again in a new process, with any link that it had not followed yet.
+- **Android** sometimes reports a message from the page together with a window event, and tao 0.34, which Dioxus 0.7 uses, then misses the message. At the start this left an empty screen. `apps/mobile` makes the app look for messages four times a second. Remove that with Dioxus 0.8, because [tao 0.37 has the fix](https://github.com/tauri-apps/tao/pull/1304).
 - **Android** has a certificate store that the HTTP client can reach only through a Java library `dx` does not add. The Android build carries Mozilla's root certificates instead.
 
 ## Decisions
@@ -153,7 +155,7 @@ Dioxus draws in the system's web view on all three platforms, so the same small 
 | Apps for Windows, Android and iOS, and no web app | A product decision. The cost is that candidates install an app before an interview. The server keeps small pages for links, so emails still work everywhere |
 | Runtime-checked SQL | Contributors can build without a database. Integration tests run every repository against real PostgreSQL |
 | Reads return JSON built by PostgreSQL | One query returns a record with its nested lists, straight into the API types. There are no N+1 queries and no second set of row types |
-| Access token in memory, refresh token in the web view's local storage | Only the app itself can read that storage. Each server has its own entry, so a token never goes to another one |
+| Access token in memory, refresh token in the web view's IndexedDB | Only the app itself can read that storage. Each server has its own entry, so a token never goes to another one. Unlike local storage, which Android's web view saves only after five seconds, it is written at once. An old token counts as stolen, so losing the newest one would sign the person out |
 | No cookies and no CORS headers in the API | The apps send tokens in headers, so another website can't act for a signed-in person. One short-lived cookie remains, in the browser that signs in with Google or GitHub |
 | Google and GitHub sign-in in the system browser | People see the real address and use the sign-in they already have there. Google refuses web views inside apps |
 | Sign-out takes effect at once | Every request checks that the device is still signed in, instead of waiting for the access token to expire |
