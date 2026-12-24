@@ -77,8 +77,12 @@ fn Welcome(
         channel: channels.first().copied().unwrap_or(Channel::Chat),
         consent: false,
     });
-    let monitored = interview.integrity_enabled || interview.recording_enabled;
     let value = form();
+    let monitored = interview.needs_consent(value.channel);
+    let recorded = interview.records(value.channel);
+    let strict = interview.anti_cheating_enabled;
+    let can_share = use_resource(|| js::ask::<bool>("canShare", ()));
+    let unsuitable = strict && can_share() == Some(Some(false));
     let fullscreen = interview.integrity_enabled && interview.require_fullscreen;
     let start = move |event: FormEvent| {
         event.prevent_default();
@@ -130,6 +134,13 @@ fn Welcome(
             } else if interview.resumable {
                 div { class: "mt-6", Notice { shade: Shade::Accent, "You already started this interview. You will continue where you left off." } }
             }
+            if unsuitable {
+                div { class: "mt-6",
+                    Notice { shade: Shade::Warn, icon: Icon::Monitor,
+                        "This interview needs a Windows computer. It asks you to share your screen, and phones and tablets can't do that. Open the same link in Evalora on a computer."
+                    }
+                }
+            }
             form { class: "mt-6 grid gap-6 rounded-lg border border-line bg-surface p-5", onsubmit: start,
                 if !invited {
                     div { class: "grid gap-4 sm:grid-cols-2",
@@ -172,10 +183,28 @@ fn Welcome(
                         if value.channel == Channel::Video {
                             li { "Someone from the team can watch live. You will see a notice while they do." }
                         }
-                        if interview.recording_enabled && value.channel != Channel::Chat {
-                            li { strong { class: "text-ink", if value.channel == Channel::Video { "Your camera and microphone are recorded." } else { "Your microphone is recorded." } } }
+                        if strict {
+                            li { strong { class: "text-ink", "Your camera, microphone and entire screen have to stay on" } " until you finish." }
                         }
-                        if interview.integrity_enabled {
+                        if recorded {
+                            li {
+                                strong { class: "text-ink",
+                                    if strict {
+                                        "Your camera, microphone and screen are recorded."
+                                    } else if value.channel == Channel::Video {
+                                        "Your camera and microphone are recorded."
+                                    } else {
+                                        "Your microphone is recorded."
+                                    }
+                                }
+                                if !strict && value.channel == Channel::Video { " Your screen is recorded only while you share it." }
+                            }
+                        }
+                        if strict {
+                            li { strong { class: "text-ink", "Leaving the interview is noted" } " with the time, for a person to review. This includes switching windows." }
+                            li { strong { class: "text-ink", "Pasting from outside is blocked." } " You can copy and paste within the interview." }
+                            li { strong { class: "text-ink", "More than one screen is noted." } " Please turn off or unplug the others before you start." }
+                        } else if interview.integrity_enabled {
                             li { strong { class: "text-ink", "Leaving the app, switching windows, pasting text and turning off your camera or microphone are noted" } " with the time, for a person to review." }
                         }
                         if fullscreen {
@@ -192,7 +221,7 @@ fn Welcome(
                     }
                 }
                 Problem { message: action.message() }
-                Button { submit: true, look: Look::Primary, busy: (action.busy)(), disabled: monitored && !value.consent,
+                Button { submit: true, look: Look::Primary, busy: (action.busy)(), disabled: unsuitable || (monitored && !value.consent),
                     if interview.resumable { "Continue interview" } else { "Start interview" }
                 }
             }

@@ -36,6 +36,26 @@ pub fn Dialog(
     }
 }
 
+/// A message that stays until its button is used, over everything else.
+#[component]
+pub fn Block(icon: Icon, title: String, children: Element) -> Element {
+    let id = use_id();
+    let own = id.clone();
+    rsx! {
+        dialog {
+            id: "{id}",
+            class: "w-[calc(100%-2rem)] max-w-md rounded-xl border border-line bg-surface p-6 text-center text-ink shadow-float backdrop:animate-in",
+            "aria-labelledby": "{id}-title",
+            "closedby": "none",
+            onmounted: move |_| js::tell("modal", [own.clone()]),
+            oncancel: move |event| event.prevent_default(),
+            span { class: "mx-auto grid size-14 place-items-center rounded-full bg-warn-tint text-warn", Glyph { icon, size: 28 } }
+            h2 { id: "{id}-title", class: "mt-4 text-lg", "{title}" }
+            div { class: "mt-2 grid gap-5 text-soft", {children} }
+        }
+    }
+}
+
 /// Asks before something that cannot be undone.
 #[component]
 pub fn Confirm(
@@ -57,8 +77,19 @@ pub fn Confirm(
     }
 }
 
+/// The menu around a component. Its own items close it by themselves.
 #[derive(Clone, Copy)]
-struct MenuOpen(Signal<bool>);
+pub struct MenuOpen(Signal<bool>);
+
+impl MenuOpen {
+    pub fn close(mut self) {
+        self.0.set(false);
+    }
+}
+
+pub fn use_menu() -> MenuOpen {
+    use_context()
+}
 
 /// A button that opens a list of actions.
 #[component]
@@ -119,7 +150,7 @@ pub fn MenuItem(
     onclick: EventHandler<()>,
     children: Element,
 ) -> Element {
-    let MenuOpen(mut open) = use_context();
+    let menu = use_menu();
     rsx! {
         button {
             r#type: "button",
@@ -129,7 +160,7 @@ pub fn MenuItem(
             onclick: move |event| {
                 event.stop_propagation();
                 event.prevent_default();
-                open.set(false);
+                menu.close();
                 onclick.call(());
             },
             if let Some(icon) = icon {

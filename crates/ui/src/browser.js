@@ -6,14 +6,12 @@ if (!window.evalora) {
   const begin = (name, stop) => { evalora.stop(name); running.set(name, stop); };
   /** Like `begin`, but waits for the stop. Dioxus closes a bridge when its function returns. */
   const until = (name, stop) => new Promise((resolve) => begin(name, () => { stop(); resolve(); }));
-  const media = { stream: null, screen: null };
-  /** Observers' connections. While a screen is shared, they see it instead of the camera. */
+  const media = { stream: null, screen: null, asking: false };
+  /** Observers' connections. A shared screen is a second picture next to the camera. */
   const peers = new Map();
-  const picture = () => media.screen?.getVideoTracks()[0] ?? media.stream?.getVideoTracks()[0];
-  const showPicture = () => {
-    for (const { connection } of peers.values()) {
-      for (const sender of connection.getSenders()) if (sender.track?.kind === "video") sender.replaceTrack(picture() ?? null);
-    }
+  const showScreen = () => {
+    const track = media.screen?.getVideoTracks()[0] ?? null;
+    for (const { screen, send } of peers.values()) { screen.replaceTrack(track); send({ screen: !!track }); }
   };
   const post = (bridge, message) => { try { bridge.send(message); } catch { /* the page has moved on */ } };
 
@@ -45,7 +43,55 @@ if (!window.evalora) {
     NotFoundError: "No device was found. Connect one and try again.",
     NotReadableError: "Another program is using the device. Close it and try again.",
   })[error?.name] ?? "The device could not be started.";
+  /** Resolves for each kind when all of its latest recording is there. */
+  const finishing = new Map();
+  /** Ends a recording. Pictures wait to be encoded, for seconds on a busy computer, and
+      stopping at once would lose them. So it pauses first and stops when nothing more comes. */
+  const finish = async (recorder, parts, stopped) => {
+    const size = () => parts.reduce((sum, part) => sum + part.size, 0);
+    if (recorder.state === "recording") recorder.pause();
+    for (let quiet = 0, tries = 0; recorder.state === "paused" && quiet < 3 && tries < 50; tries++) {
+      const before = size();
+      recorder.requestData();
+      await evalora.wait(100);
+      quiet = size() > before || before < 1000 ? 0 : quiet + 1;
+    }
+    if (recorder.state !== "inactive") recorder.stop();
+    await stopped;
+  };
   const recorderType = (kinds) => kinds.find((kind) => window.MediaRecorder?.isTypeSupported(kind));
+
+  /** Texts copied inside an interview that blocks every other paste, or null. */
+  let copies = null;
+  const editors = new Set();
+  /** Allows only what was copied inside. The code editor's frame runs a copy of this
+      function, so it must not use anything from around it. */
+  const guard = (copies, onCopy, onBlocked, signal) => {
+    const plain = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
+    const keep = (text) => { if (plain(text)) onCopy(plain(text)); };
+    const on = (names, handler) => { for (const name of names) document.addEventListener(name, handler, { capture: true, signal }); };
+    on(["copy", "cut", "dragstart"], () => {
+      const box = document.activeElement;
+      if (box?.value) keep(box.value.slice(box.selectionStart, box.selectionEnd));
+      keep(getSelection());
+    });
+    // Editors put their selection on the clipboard themselves.
+    const write = DataTransfer.prototype.setData;
+    DataTransfer.prototype.setData = function (type, text) { if (type.startsWith("text")) keep(text); return write.call(this, type, text); };
+    signal?.addEventListener("abort", () => { DataTransfer.prototype.setData = write; });
+    on(["paste", "drop"], (event) => {
+      const text = plain((event.clipboardData ?? event.dataTransfer)?.getData("text/plain"));
+      if (!text || copies.has(text)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onBlocked(text.length);
+    });
+  };
+  const copied = (text) => {
+    if (!copies || copies.has(text)) return;
+    copies.add(text);
+    for (const editor of editors) editor.postMessage({ copied: text }, "*");
+  };
 
   /** Reads commands from Rust until the channel or the feature ends. */
   const commands = async (bridge, handle) => {
@@ -221,7 +267,7 @@ if (!window.evalora) {
       try { await remembered("readwrite", (values) => value === null ? values.delete(key) : values.put(value, key)); } catch { /* storage is off */ }
     },
 
-    copy: async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } },
+    copy: async (text) => { copied(text.trim()); try { await navigator.clipboard.writeText(text); return true; } catch { return false; } },
     /** Hands a file to the person. Resolves to where it went, or null. */
     save: async (name, type, data) => {
       if (window.evaloraApp) {
@@ -279,16 +325,31 @@ if (!window.evalora) {
       for (const stream of [media.stream, media.screen]) for (const track of stream?.getTracks() ?? []) track.stop();
       media.stream = media.screen = null;
     },
-    shareScreen: async (bridge) => {
-      try { media.screen = await navigator.mediaDevices.getDisplayMedia({ video: true }); } catch { return post(bridge, "refused"); }
+    /** Android offers the function, but always refuses. Phones and tablets with iOS don't have it. */
+    canShare: () => !!navigator.mediaDevices?.getDisplayMedia && !/Android/.test(navigator.userAgent),
+    /** Shares a screen until it ends. `whole` accepts only an entire screen. */
+    shareScreen: async (bridge, { whole }) => {
+      // Enough to read a screen, and little work for the computer that also runs the camera.
+      const video = { frameRate: { max: 8 }, width: { max: 1920 }, height: { max: 1080 }, ...(whole && { displaySurface: "monitor" }) };
+      let shared;
+      media.asking = true;
+      try { shared = await navigator.mediaDevices.getDisplayMedia({ video, monitorTypeSurfaces: "include" }); } catch { return post(bridge, "refused"); } finally { media.asking = false; }
+      const [track] = shared.getVideoTracks();
+      if (whole && (track.getSettings().displaySurface ?? "monitor") !== "monitor") {
+        track.stop();
+        return post(bridge, "part");
+      }
+      media.screen = shared;
       post(bridge, "started");
-      showPicture();
-      const [track] = media.screen.getVideoTracks();
+      showScreen();
       const ended = new Promise((resolve) => { track.onended = resolve; });
-      await Promise.race([ended, until("screen", () => track.stop())]);
+      await Promise.race([ended, until("screen", () => {})]);
       media.screen = null;
-      showPicture();
+      showScreen();
       post(bridge, "ended");
+      evalora.stop("record-screen");
+      await finishing.get("screen");
+      track.stop();
     },
 
     /** Microphone level from 0 to 1, a few times a second. */
@@ -343,24 +404,38 @@ if (!window.evalora) {
       })]);
     },
 
-    /** Records in separate files, so losing the connection loses at most one. */
-    record: async (bridge, { video, seconds }) => {
+    /** Records audio, the camera with its sound, or the screen. Separate files, so losing
+        the connection loses at most one. */
+    record: async (bridge, { kind, seconds }) => {
+      const video = kind !== "audio";
+      const stream = kind === "screen" ? media.screen : media.stream;
       const type = recorderType(video ? ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"] : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
-      if (!type || !media.stream) return post(bridge, { error: "This device can't record." });
-      let on = true, recorder;
-      begin("record", () => { on = false; if (recorder?.state === "recording") recorder.stop(); });
-      const tracks = media.stream.getTracks().filter((track) => video || track.kind === "audio");
-      while (on && tracks.some((track) => track.readyState === "live")) {
-        const parts = [];
-        recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: type, videoBitsPerSecond: 600000, audioBitsPerSecond: 48000 });
-        recorder.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
-        const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
-        recorder.start();
-        const timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, seconds * 1000);
-        await stopped;
-        clearTimeout(timer);
-        if (parts.length) post(bridge, { type, data: await base64(new Blob(parts)) });
-      }
+      if (!type || !stream) return post(bridge, { error: "This device can't record." });
+      const tracks = stream.getTracks().filter((track) => video || track.kind === "audio");
+      let on = true, over = () => {}, complete, saved = Promise.resolve();
+      finishing.set(kind, new Promise((resolve) => { complete = resolve; }));
+      begin(`record-${kind}`, () => { on = false; over(); });
+      try {
+        while (on && tracks.some((track) => track.readyState === "live")) {
+          const parts = [];
+          const recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: type, videoBitsPerSecond: 600000, audioBitsPerSecond: 48000 });
+          recorder.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
+          const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+          const ended = new Promise((resolve) => { over = resolve; });
+          recorder.start();
+          const timer = setTimeout(over, seconds * 1000);
+          await Promise.race([ended, stopped]);
+          clearTimeout(timer);
+          // The next file starts while this one finishes.
+          const finished = finish(recorder, parts, stopped);
+          saved = saved.then(() => finished).then(async () => {
+            const file = new Blob(parts);
+            // A recording that ended before its first picture is only a header.
+            if (file.size > 1000) post(bridge, { type, data: await base64(file) });
+          });
+        }
+        await saved;
+      } finally { complete(); }
       post(bridge, { done: true });
     },
 
@@ -375,10 +450,13 @@ if (!window.evalora) {
           if (message.type === "observer_joined") {
             const connection = new RTCPeerConnection({ iceServers: servers });
             const send = (data) => link.send({ peer: message.peer, data });
-            peers.set(message.peer, { connection, receive: peerSignals(connection, send) });
-            for (const track of media.stream?.getTracks() ?? []) connection.addTrack(track.kind === "video" ? picture() : track, media.stream);
+            for (const track of media.stream?.getTracks() ?? []) connection.addTrack(track, media.stream);
+            // Always there, so a screen that is shared later needs no new negotiation.
+            const { sender } = connection.addTransceiver("video", { direction: "sendonly" });
+            peers.set(message.peer, { connection, screen: sender, send, receive: peerSignals(connection, send) });
             await connection.setLocalDescription();
             send({ description: connection.localDescription.toJSON() });
+            showScreen();
             count();
           }
           if (message.type === "observer_left") {
@@ -392,7 +470,7 @@ if (!window.evalora) {
       await until("broadcast", () => { link.close(); for (const { connection } of peers.values()) connection.close(); peers.clear(); });
     },
     /** The observer's side. */
-    observe: async (bridge, { url, token, view }) => {
+    observe: async (bridge, { url, token, view, screen }) => {
       let connection, receive, servers = [];
       const drop = () => { connection?.close(); connection = null; };
       const link = socket(url, token, {
@@ -402,13 +480,16 @@ if (!window.evalora) {
           if (message.type === "candidate_online") post(bridge, "candidate_online");
           if (message.type === "candidate_offline") { drop(); post(bridge, "candidate_offline"); }
           if (message.type !== "signal") return;
+          if (typeof message.data.screen === "boolean") return post(bridge, message.data.screen ? "screen_on" : "screen_off");
           if (message.data.description) {
             drop();
             connection = new RTCPeerConnection({ iceServers: servers });
             receive = peerSignals(connection, (data) => link.send({ data }));
-            connection.ontrack = ({ streams }) => {
-              const player = document.getElementById(view);
-              if (player && player.srcObject !== streams[0]) { player.srcObject = streams[0]; player.play().catch(() => {}); }
+            // The camera and microphone belong to a stream. The screen comes alone.
+            connection.ontrack = ({ streams, track }) => {
+              const player = document.getElementById(streams[0] ? view : screen);
+              const picture = streams[0] ?? new MediaStream([track]);
+              if (player && player.srcObject !== picture) { player.srcObject = picture; player.play().catch(() => {}); }
             };
             connection.onconnectionstatechange = () => { if (connection) post(bridge, connection.connectionState); };
           }
@@ -421,16 +502,30 @@ if (!window.evalora) {
       await until("observe", () => { drop(); link.close(); });
     },
 
-    /** Reports what the web view can see. It cannot see intent. */
-    monitor: async (bridge, { fullscreen }) => {
+    /** Reports what the web view can see. It cannot see intent. `strict` also blocks
+        pasting from outside and looks for more screens. */
+    monitor: async (bridge, { fullscreen, strict }) => {
       const report = (kind, detail = "") => post(bridge, { kind, detail });
       const listeners = new AbortController();
       const on = (target, name, handler) => target?.addEventListener(name, handler, { signal: listeners.signal });
       on(document, "visibilitychange", () => { if (document.hidden) report("page_hidden"); });
       // Focus moving into the code editor's frame is not leaving the page.
-      on(window, "blur", () => setTimeout(() => { if (!document.hasFocus() && !document.hidden) report("focus_lost"); }, 200));
-      on(document, "paste", (event) => report("paste", `${event.clipboardData?.getData("text").length ?? 0} characters`));
-      on(window, "evalora-paste", (event) => report("paste", `${event.detail} characters in the code editor`));
+      on(window, "blur", () => setTimeout(() => { if (!document.hasFocus() && !document.hidden && !media.asking) report("focus_lost"); }, 200));
+      if (strict) {
+        const blocked = (length) => report("paste_blocked", `${length} characters`);
+        copies = new Set();
+        guard(copies, copied, blocked, listeners.signal);
+        on(window, "evalora-blocked", ({ detail }) => blocked(detail));
+        for (const editor of editors) editor.postMessage({ guard: true }, "*");
+        let several = false;
+        const look = () => { const now = screen.isExtended === true; if (now && !several) report("multiple_screens"); several = now; };
+        look();
+        const timer = setInterval(look, 10000);
+        listeners.signal.addEventListener("abort", () => { clearInterval(timer); copies = null; });
+      } else {
+        on(document, "paste", (event) => report("paste", `${event.clipboardData?.getData("text").length ?? 0} characters`));
+        on(window, "evalora-paste", (event) => report("paste", `${event.detail} characters in the code editor`));
+      }
       if (fullscreen) on(document, "fullscreenchange", () => { if (!document.fullscreenElement) report("fullscreen_exit"); });
       for (const track of media.stream?.getTracks() ?? []) on(track, "ended", () => report(track.kind === "video" ? "camera_off" : "microphone_off"));
       await until("monitor", () => listeners.abort());
@@ -495,7 +590,13 @@ if (!window.evalora) {
           let own = false;
           editor.onDidChangeModelContent(() => { if (!own) parent.postMessage({ code: editor.getValue() }, "*"); });
           editor.onDidPaste(({ range }) => parent.postMessage({ pasted: editor.getModel().getValueInRange(range).length }, "*"));
+          let copies = null;
           addEventListener("message", ({ data }) => {
+            if (data.copied) copies?.add(data.copied);
+            if (data.guard && !copies) {
+              copies = new Set(data.copies);
+              (${guard})(copies, (copied) => { copies.add(copied); parent.postMessage({ copied }, "*"); }, (blocked) => parent.postMessage({ blocked }, "*"));
+            }
             if (data.language) monaco.editor.setModelLanguage(editor.getModel(), data.language);
             if (data.code !== undefined && data.code !== editor.getValue()) { own = true; editor.setValue(data.code); own = false; }
           });
@@ -505,14 +606,21 @@ if (!window.evalora) {
       const failed = setTimeout(() => { evalora.stop(id); post(bridge, { failed: true }); }, 12000);
       const listen = ({ source, data }) => {
         if (source !== frame.contentWindow) return;
-        if (data.ready) clearTimeout(failed);
-        if (typeof data.pasted === "number") window.dispatchEvent(new CustomEvent("evalora-paste", { detail: data.pasted }));
+        if (data.ready) {
+          clearTimeout(failed);
+          if (copies) frame.contentWindow.postMessage({ guard: true, copies: [...copies] }, "*");
+        }
+        if (data.copied) copied(data.copied);
+        else if (typeof data.blocked === "number") window.dispatchEvent(new CustomEvent("evalora-blocked", { detail: data.blocked }));
+        else if (typeof data.pasted === "number") window.dispatchEvent(new CustomEvent("evalora-paste", { detail: data.pasted }));
         else post(bridge, data);
       };
       window.addEventListener("message", listen);
       holder.replaceChildren(frame);
+      const inside = frame.contentWindow;
+      editors.add(inside);
       await Promise.race([
-        until(id, () => { clearTimeout(failed); window.removeEventListener("message", listen); frame.remove(); }),
+        until(id, () => { clearTimeout(failed); editors.delete(inside); window.removeEventListener("message", listen); frame.remove(); }),
         commands(bridge, (message) => { frame.contentWindow?.postMessage(message, "*"); }),
       ]);
     },

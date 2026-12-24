@@ -20,8 +20,8 @@ use super::builder::kind_icon;
 use super::session::{ExecutionView, Transcript};
 use crate::api::{Body, Failure, Outcome};
 use crate::components::{
-    Badge, Button, CodeBlock, CodeEditor, Confirm, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice,
-    Problem, Shade, Spinner, Whiteboard, known_language, use_id,
+    Badge, Block, Button, CodeBlock, CodeEditor, Confirm, Empty, Fresh, Glyph, Icon, LinkButton, Look,
+    Notice, Problem, Shade, Spinner, Whiteboard, count, known_language, use_id,
 };
 use crate::js;
 use crate::route::Route;
@@ -34,6 +34,10 @@ const CAPTURE: &str = include_str!("../capture.js");
 /// Losing the connection loses at most this much of a recording.
 const SEGMENT_SECONDS: u32 = 60;
 const TRANSCRIPT: &str = "live-transcript";
+/// What runs in the web view during an interview. The recorders come first, so they
+/// can finish before the devices are closed.
+const RUNNING: [&str; 8] =
+    ["voice", "record-audio", "record-video", "record-screen", "broadcast", "monitor", "screen", "level"];
 
 #[component]
 pub fn LiveRoom() -> Element {
@@ -129,6 +133,13 @@ struct Talk {
     voice: Signal<Option<Eval>>,
     /// Empty while everything is fine.
     connection: Signal<String>,
+    /// Whether the candidate's screen is shared.
+    sharing: Signal<bool>,
+    /// Why sharing the screen didn't start.
+    unshared: Signal<&'static str>,
+    /// How often the candidate left an interview with anti-cheating, and how often
+    /// they have seen the notice about it.
+    left: Signal<(u32, u32)>,
     /// An on-screen answer that is not saved yet.
     unsaved: CopyValue<Option<(Uuid, Answer)>>,
     turn: Action,
@@ -240,6 +251,11 @@ impl Talk {
         }
     }
 
+    /// Whether anti-cheating is on: every device stays on and pasting from outside is blocked.
+    fn strict(self) -> bool {
+        self.session.peek().interview.anti_cheating_enabled
+    }
+
     fn completed(self) -> bool {
         self.session.read().phase == Phase::Completed
     }
@@ -261,18 +277,23 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
         speaking: use_signal(|| false),
         voice: use_signal(|| None),
         connection: use_signal(String::new),
+        sharing: use_signal(|| false),
+        unshared: use_signal(|| ""),
+        left: use_signal(|| (0, 0)),
         unsaved: use_hook(|| CopyValue::new(None)),
         turn,
     };
-    let mut joined = use_signal(|| channel == Channel::Chat);
+    let mut joined = use_signal(|| !talk.session.peek().interview.uses_devices(channel));
     let mut devices = use_signal(Devices::default);
-    let recording = use_signal(|| false);
+    let recorders = use_signal(|| 0_u32);
     let outside = use_signal(|| false);
     let observers = use_signal(|| 0_u32);
+    // Sharing outlives the lobby, so it runs here.
+    let share = use_callback(move |()| {
+        spawn(share_screen(talk));
+    });
     use_drop(|| {
-        for name in ["voice", "record", "broadcast", "monitor", "screen", "level"] {
-            js::stop(name);
-        }
+        RUNNING.iter().for_each(|name| js::stop(name));
         js::tell("closeMedia", ());
         js::tell("leaveFullscreen", ());
     });
@@ -283,14 +304,19 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
             return;
         }
         let have = devices.peek();
-        if talk.session.peek().interview.integrity_enabled {
+        let terms = talk.session.peek().interview.clone();
+        if terms.integrity_enabled {
             spawn(watch(talk, outside));
-            if channel != Channel::Chat && !have.microphone {
+            if terms.uses_devices(channel) && !have.microphone {
                 talk.note(IntegrityEvent::MicrophoneOff, "not available when joining");
             }
             if channel == Channel::Video && !have.camera {
                 talk.note(IntegrityEvent::CameraOff, "not available when joining");
             }
+        }
+        if terms.records(channel) && (have.camera || have.microphone) {
+            let kind = if have.camera { RecordingKind::Video } else { RecordingKind::Audio };
+            spawn(record(talk, kind, recorders));
         }
         if channel == Channel::Chat {
             if talk.session.peek().phase == Phase::Greeting {
@@ -300,23 +326,26 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
             return;
         }
         spawn(converse(talk));
-        if talk.session.peek().interview.recording_enabled && (have.camera || have.microphone) {
-            spawn(record(talk, channel == Channel::Video && have.camera, recording));
-        }
         if channel == Channel::Video {
             spawn(broadcast(talk, observers));
         }
     });
+    // The screen can be shared later, or again.
+    use_effect(move || {
+        let shared = joined() && (talk.sharing)();
+        let session = talk.session.peek();
+        if shared && session.phase != Phase::Completed && session.interview.records(channel) {
+            spawn(record(talk, RecordingKind::Screen, recorders));
+        }
+    });
     use_effect(move || {
         if talk.completed() && !*talk.speaking.read() {
-            // The last segment is uploaded after the recorder stops.
-            for name in ["voice", "record", "broadcast", "monitor", "screen", "level"] {
-                js::stop(name);
-            }
+            // The last segments are uploaded after the recorders stop.
+            RUNNING.iter().for_each(|name| js::stop(name));
             js::tell("leaveFullscreen", ());
             js::tell("set", ("live", ()));
             spawn(async move {
-                while recording() {
+                while *recorders.peek() > 0 {
                     js::sleep(200).await;
                 }
                 js::tell("closeMedia", ());
@@ -328,11 +357,11 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
     rsx! {
         document::Title { "{title} · Evalora" }
         if talk.completed() && !(talk.speaking)() {
-            Finished { talk, back, saving: recording() }
+            Finished { talk, back, saving: recorders() > 0 }
         } else if !joined() {
-            Lobby { talk, onjoin: move |have| { devices.set(have); joined.set(true); } }
+            Lobby { talk, onshare: share, onjoin: move |have| { devices.set(have); joined.set(true); } }
         } else {
-            Stage { talk, recording: recording(), outside, observers: observers(), onreconnect: move |()| { spawn(converse(talk)); } }
+            Stage { talk, recording: recorders() > 0, outside, observers: observers(), onshare: share, onreconnect: move |()| { spawn(converse(talk)); } }
         }
     }
 }
@@ -419,13 +448,12 @@ struct Segment {
     error: String,
 }
 
-/// Uploads the recording piece by piece. `active` stays on until the last piece is stored.
-async fn record(talk: Talk, video: bool, mut active: Signal<bool>) {
-    active.set(true);
+/// Uploads a recording piece by piece. It counts as active until the last piece is stored.
+async fn record(talk: Talk, kind: RecordingKind, mut active: Signal<u32>) {
+    active += 1;
     let app = talk.app;
-    let kind = if video { RecordingKind::Video } else { RecordingKind::Audio };
     let path = format!("/live/recordings?kind={kind}");
-    let mut eval = js::open("record", [json!({ "video": video, "seconds": SEGMENT_SECONDS })]);
+    let mut eval = js::open("record", [json!({ "kind": kind, "seconds": SEGMENT_SECONDS })]);
     while let Ok(segment) = eval.recv::<Segment>().await {
         if segment.done {
             break;
@@ -451,7 +479,27 @@ async fn record(talk: Talk, video: bool, mut active: Signal<bool>) {
             }
         }
     }
-    active.set(false);
+    active -= 1;
+}
+
+/// Asks for a screen and follows it until sharing ends. Anti-cheating needs the entire one.
+async fn share_screen(talk: Talk) {
+    let (mut sharing, mut unshared) = (talk.sharing, talk.unshared);
+    let whole = talk.strict();
+    unshared.set("");
+    let mut eval = js::open("shareScreen", [json!({ "whole": whole })]);
+    while let Ok(state) = eval.recv::<String>().await {
+        match state.as_str() {
+            "started" => sharing.set(true),
+            "ended" => {
+                sharing.set(false);
+                talk.note(IntegrityEvent::ScreenShareOff, "");
+            }
+            "part" => unshared.set("That was only a window. Choose “Entire screen”, then “Share”."),
+            _ if whole => unshared.set("Your screen isn't shared yet. Try again and allow it."),
+            _ => talk.app.toast(Tone::Bad, "Screen sharing did not start."),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -472,10 +520,20 @@ async fn broadcast(talk: Talk, mut observers: Signal<u32>) {
 /// Reports integrity signals. The start page listed them, and the candidate agreed.
 async fn watch(talk: Talk, mut outside: Signal<bool>) {
     let fullscreen = talk.session.peek().interview.require_fullscreen;
-    let mut eval = js::open("monitor", [json!({ "fullscreen": fullscreen })]);
+    let (app, strict) = (talk.app, talk.strict());
+    let mut left = talk.left;
+    let mut eval = js::open("monitor", [json!({ "fullscreen": fullscreen, "strict": strict })]);
     while let Ok(event) = eval.recv::<ReportEvent>().await {
-        if event.kind == IntegrityEvent::FullscreenExit {
-            outside.set(true);
+        match event.kind {
+            IntegrityEvent::FullscreenExit => outside.set(true),
+            IntegrityEvent::PageHidden | IntegrityEvent::FocusLost if strict => left.write().0 += 1,
+            IntegrityEvent::PasteBlocked => {
+                app.toast(Tone::Bad, "Pasting from outside the interview is blocked.")
+            }
+            IntegrityEvent::MultipleScreens => {
+                app.toast(Tone::Bad, "You have more than one screen. Please use only one for this interview.")
+            }
+            _ => {}
         }
         talk.note(event.kind, &event.detail);
     }
@@ -483,9 +541,12 @@ async fn watch(talk: Talk, mut outside: Signal<bool>) {
 
 /// Checks devices before the interview. Joining needs a click, or web views block sound.
 #[component]
-fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
+fn Lobby(talk: Talk, onshare: Callback<()>, onjoin: EventHandler<Devices>) -> Element {
     let session = talk.session.read();
-    let video = session.channel == Channel::Video;
+    let strict = session.interview.anti_cheating_enabled;
+    let video = session.channel == Channel::Video || strict;
+    let shared = (talk.sharing)();
+    let unshared = (talk.unshared)();
     let view = use_id();
     let mut have = use_signal(|| None::<Devices>);
     let mut level = use_signal(|| 0.0_f64);
@@ -510,11 +571,11 @@ fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
     use_hook(check);
     let state = have.read();
     let devices = state.as_ref();
-    let status = |ok: bool, name: &str| {
+    let status = |ok: bool, name: &str, missing: &str| {
         rsx! {
             li { class: "flex items-center gap-2",
                 Glyph { icon: if ok { Icon::Check } else { Icon::Close }, class: if ok { "text-good" } else { "text-danger" } }
-                "{name}: " if ok { "ready" } else { "not available" }
+                "{name}: " if ok { "ready" } else { "{missing}" }
             }
         }
     };
@@ -522,7 +583,14 @@ fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
         main { class: "mx-auto max-w-xl px-4 py-10 md:py-16",
             Logo {}
             h1 { class: "mt-8 text-2xl", "Check your devices" }
-            p { class: "mt-1 text-soft", "{session.interview.ai_name} will speak first. Answer out loud when they finish. You can interrupt, type instead, or ask for a question to be repeated." }
+            p { class: "mt-1 text-soft",
+                if session.channel == Channel::Chat {
+                    "{session.interview.ai_name} writes to you, and you type your answers."
+                } else {
+                    "{session.interview.ai_name} will speak first. Answer out loud when they finish. You can interrupt, type instead, or ask for a question to be repeated."
+                }
+                if strict { " Your camera, microphone and screen stay on until you finish." }
+            }
             div { class: "mt-6 rounded-lg border border-line bg-surface p-5",
                 if video {
                     video { id: "{view}", class: "mb-4 aspect-video w-full -scale-x-100 rounded-md bg-black object-cover", muted: true, "playsinline": true, "aria-label": "Your camera" }
@@ -531,8 +599,9 @@ fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
                     None => rsx! { p { class: "flex items-center gap-2 text-soft", Spinner {} "Waiting for permission to use your devices…" } },
                     Some(devices) => rsx! {
                         ul { class: "grid gap-2",
-                            {status(devices.microphone, "Microphone")}
-                            if video { {status(devices.camera, "Camera")} }
+                            {status(devices.microphone, "Microphone", "not available")}
+                            if video { {status(devices.camera, "Camera", "not available")} }
+                            if strict { {status(shared, "Entire screen", "not shared yet")} }
                         }
                         if devices.microphone {
                             div { class: "mt-4 flex items-center gap-3",
@@ -544,18 +613,25 @@ fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
                             p { class: "mt-1 text-xs text-soft", "Say something. The bar should move." }
                         }
                         if !devices.error.is_empty() {
-                            div { class: "mt-4", Notice { shade: Shade::Warn, "{devices.error}" if !devices.microphone { " You can also join and type your answers." } } }
+                            div { class: "mt-4", Notice { shade: Shade::Warn, "{devices.error}" if !devices.microphone && !strict { " You can also join and type your answers." } } }
                         }
                     },
                 }
+                if strict && !shared {
+                    div { class: "mt-5 grid justify-items-start gap-3 border-t border-line pt-4",
+                        p { class: "text-soft", "Sharing your screen is required for this interview. Click “Share screen”, choose " strong { class: "text-ink", "Entire screen" } ", then “Share”." }
+                        Button { look: Look::Secondary, icon: Icon::Monitor, onclick: move |_| onshare.call(()), "Share screen" }
+                        Problem { message: (!unshared.is_empty()).then(|| unshared.to_owned()) }
+                    }
+                }
             }
-            if session.interview.recording_enabled {
+            if session.interview.records(session.channel) {
                 div { class: "mt-4", Notice { icon: Icon::Camera, "Recording starts when you join." } }
             }
             div { class: "mt-6 flex flex-wrap gap-3",
                 Button {
-                    icon: Icon::Phone,
-                    disabled: devices.is_none(),
+                    icon: Icon::Play,
+                    disabled: !devices.is_some_and(|have| !strict || (have.camera && have.microphone && shared)),
                     onclick: move |_| { js::stop("level"); if let Some(devices) = have.take() { onjoin.call(devices); } },
                     "Join interview"
                 }
@@ -573,9 +649,13 @@ fn Stage(
     recording: bool,
     outside: Signal<bool>,
     observers: u32,
+    onshare: Callback<()>,
     onreconnect: EventHandler<()>,
 ) -> Element {
     let app = use_app();
+    let sharing = (talk.sharing)();
+    let unshared = (talk.unshared)();
+    let (times, seen) = (talk.left)();
     let mut outside = outside;
     let mut leaving = use_signal(|| false);
     let ending = use_action();
@@ -595,6 +675,9 @@ fn Stage(
                     h1 { class: "min-w-0 flex-1 truncate text-base", "{session.interview.title}" }
                     if recording {
                         Badge { shade: Shade::Bad, span { class: "size-2 animate-shimmer rounded-full bg-danger" } "Recording" }
+                    }
+                    if sharing {
+                        Badge { icon: Icon::Monitor, "Your screen is shared" }
                     }
                     if observers > 0 {
                         Badge { shade: Shade::Accent, icon: Icon::Eye, "The team is watching" }
@@ -631,7 +714,7 @@ fn Stage(
                 if split {
                     section { class: "min-h-0 space-y-4 p-4 md:p-6 lg:overflow-y-auto", "aria-label": "Question",
                         if spoken {
-                            Interviewer { talk, video: channel == Channel::Video, compact: on_screen.is_some() }
+                            Interviewer { talk, video: channel == Channel::Video, compact: on_screen.is_some(), onshare }
                         }
                         if let Some(question) = question {
                             QuestionCard { question: question.clone() }
@@ -648,7 +731,22 @@ fn Stage(
                 }
             }
         }
-        if leaving() {
+        if session.interview.anti_cheating_enabled && !sharing {
+            Block { icon: Icon::Monitor, title: "Share your screen to continue",
+                p { "This interview needs your entire screen until the end. Click the button, choose “Entire screen”, then “Share”. Your answers so far are kept." }
+                Problem { message: (!unshared.is_empty()).then(|| unshared.to_owned()) }
+                Button { icon: Icon::Monitor, onclick: move |_| onshare.call(()), "Share screen" }
+            }
+        } else if times > seen {
+            Block { icon: Icon::Alert, title: "You left the interview",
+                p {
+                    "You have left the interview "
+                    strong { class: "text-ink", {count(times.into(), "time")} }
+                    ". Each time is noted for a person to review. Please stay here until you finish."
+                }
+                Button { onclick: move |_| { let mut left = talk.left; left.set((times, times)); }, "I understand, continue" }
+            }
+        } else if leaving() {
             Confirm {
                 title: "End the interview?",
                 text: "You can't return to it afterwards. Everything you have answered so far is sent.",
@@ -669,12 +767,12 @@ fn Stage(
 
 /// Who is talking, and the candidate's camera and controls.
 #[component]
-fn Interviewer(talk: Talk, video: bool, compact: bool) -> Element {
-    let app = use_app();
+fn Interviewer(talk: Talk, video: bool, compact: bool, onshare: Callback<()>) -> Element {
     let view = use_id();
     let mut muted = use_signal(|| false);
     let mut hidden = use_signal(|| false);
-    let mut sharing = use_signal(|| false);
+    let sharing = talk.sharing;
+    let strict = talk.strict();
     let name = talk.session.read().interview.ai_name.clone();
     let (speaking, hearing, thinking) = ((talk.speaking)(), (talk.hearing)(), (talk.thinking)());
     let state = if speaking {
@@ -693,21 +791,9 @@ fn Interviewer(talk: Talk, video: bool, compact: bool) -> Element {
     let share = move |_| {
         if sharing() {
             js::stop("screen");
-            return;
+        } else {
+            onshare.call(());
         }
-        let mut eval = js::open("shareScreen", ());
-        spawn(async move {
-            while let Ok(state) = eval.recv::<String>().await {
-                match state.as_str() {
-                    "started" => sharing.set(true),
-                    "ended" => {
-                        sharing.set(false);
-                        talk.note(IntegrityEvent::ScreenShareOff, "");
-                    }
-                    _ => app.toast(Tone::Bad, "Screen sharing did not start."),
-                }
-            }
-        });
     };
     rsx! {
         div { class: "rounded-lg border border-line bg-surface p-5",
@@ -755,7 +841,8 @@ fn Interviewer(talk: Talk, video: bool, compact: bool) -> Element {
                     },
                     if muted() { "Unmute" } else { "Mute" }
                 }
-                if video {
+                // With anti-cheating, both stay on.
+                if video && !strict {
                     Button {
                         look: if hidden() { Look::Danger } else { Look::Secondary }, small: true,
                         icon: if hidden() { Icon::CameraOff } else { Icon::Camera },
@@ -789,6 +876,7 @@ fn QuestionCard(question: LiveQuestion) -> Element {
                 Glyph { icon: kind_icon(question.kind), class: "text-accent" }
                 "{question.kind.label()}"
                 if !question.section.is_empty() { " · {question.section}" }
+                if !question.is_required { " · Optional" }
             }
             p { class: "font-display text-lg leading-snug font-medium [overflow-wrap:anywhere]", "{question.text}" }
             if !question.description.is_empty() {

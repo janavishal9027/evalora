@@ -8,7 +8,9 @@ use evalora_domain::api::{
     SessionEvent,
 };
 use evalora_domain::rbac::Permission;
-use evalora_domain::{Channel, Decision, QuestionKind, ReportStatus, ScoreScope, SessionStatus, Speaker};
+use evalora_domain::{
+    Channel, Decision, QuestionKind, RecordingKind, ReportStatus, ScoreScope, SessionStatus, Speaker,
+};
 use reqwest::Method;
 use serde_json::json;
 use uuid::Uuid;
@@ -431,7 +433,12 @@ fn Recordings(id: Uuid, recordings: Vec<Recording>) -> Element {
     let player = use_id();
     let action = use_action();
     let mut playing = use_signal(|| None::<Uuid>);
-    let is_video = recordings.iter().any(|recording| recording.kind.as_str() == "video");
+    let is_video = recordings.iter().any(|recording| recording.kind != RecordingKind::Audio);
+    let kinds: Vec<_> = [RecordingKind::Video, RecordingKind::Screen, RecordingKind::Audio]
+        .into_iter()
+        .map(|kind| (kind, recordings.iter().filter(|part| part.kind == kind).cloned().collect::<Vec<_>>()))
+        .filter(|(_, parts)| !parts.is_empty())
+        .collect();
     rsx! {
         Card { title: "Recording", text: "Stored in parts of about a minute. Only people who can see this session can play them.", class: "no-print",
             div { class: if playing().is_none() { "hidden" } else { "mb-4" },
@@ -441,28 +448,33 @@ fn Recordings(id: Uuid, recordings: Vec<Recording>) -> Element {
                     audio { id: "{player}", class: "w-full", controls: true }
                 }
             }
-            div { class: "flex flex-wrap gap-2",
-                for recording in recordings {
-                    Button {
-                        key: "{recording.id}",
-                        look: if playing() == Some(recording.id) { Look::Primary } else { Look::Secondary },
-                        small: true,
-                        icon: Icon::Play,
-                        busy: (action.busy)() && playing() == Some(recording.id),
-                        onclick: {
-                            let player = player.clone();
-                            move |_| {
-                                let player = player.clone();
-                                playing.set(Some(recording.id));
-                                action.run(async move {
-                                    let path = format!("/sessions/{id}/recordings/{}", recording.id);
-                                    let (kind, bytes) = app.api.file(Method::GET, &path, Body::Empty).await?;
-                                    js::tell("play", (player, kind, BASE64_STANDARD.encode(bytes)));
-                                    Ok(())
-                                });
+            div { class: "grid gap-3",
+                for (kind , parts) in kinds {
+                    div { key: "{kind}", class: "flex flex-wrap items-center gap-2", role: "group", "aria-label": "{kind.label()}",
+                        span { class: "w-16 text-xs text-soft", "{kind.label()}" }
+                        for recording in parts {
+                            Button {
+                                key: "{recording.id}",
+                                look: if playing() == Some(recording.id) { Look::Primary } else { Look::Secondary },
+                                small: true,
+                                icon: Icon::Play,
+                                busy: (action.busy)() && playing() == Some(recording.id),
+                                onclick: {
+                                    let player = player.clone();
+                                    move |_| {
+                                        let player = player.clone();
+                                        playing.set(Some(recording.id));
+                                        action.run(async move {
+                                            let path = format!("/sessions/{id}/recordings/{}", recording.id);
+                                            let (kind, bytes) = app.api.file(Method::GET, &path, Body::Empty).await?;
+                                            js::tell("play", (player, kind, BASE64_STANDARD.encode(bytes)));
+                                            Ok(())
+                                        });
+                                    }
+                                },
+                                "Part {recording.segment_index + 1}"
                             }
-                        },
-                        "Part {recording.segment_index + 1}"
+                        }
                     }
                 }
             }
@@ -476,22 +488,29 @@ fn Recordings(id: Uuid, recordings: Vec<Recording>) -> Element {
 fn Observer(id: Uuid) -> Element {
     let app = use_app();
     let view = use_id();
+    let screen = format!("{view}-screen");
     let mut watching = use_signal(|| false);
+    let mut shared = use_signal(|| false);
     let mut status = use_signal(String::new);
     use_drop(|| js::stop("observe"));
     let start = {
-        let view = view.clone();
+        let (view, screen) = (view.clone(), screen.clone());
         move |_| {
             watching.set(true);
+            shared.set(false);
             let mut eval = js::open(
                 "observe",
                 [
-                    json!({ "url": app.api.socket_url(&format!("/sessions/{id}/observe")), "token": app.api.token(), "view": view }),
+                    json!({ "url": app.api.socket_url(&format!("/sessions/{id}/observe")), "token": app.api.token(), "view": view, "screen": screen }),
                 ],
             );
             spawn(async move {
                 while let Ok(state) = eval.recv::<String>().await {
-                    status.set(state);
+                    match state.as_str() {
+                        "screen_on" => shared.set(true),
+                        "screen_off" => shared.set(false),
+                        _ => status.set(state),
+                    }
                 }
             });
         }
@@ -506,7 +525,10 @@ fn Observer(id: Uuid) -> Element {
     rsx! {
         Card { title: "Interview in progress", text: "You can watch and listen. The candidate sees that someone is observing.", class: "no-print",
             if watching() {
-                video { id: "{view}", class: "aspect-video w-full rounded-lg bg-black", autoplay: true, controls: true }
+                div { class: if shared() { "grid items-start gap-3 md:grid-cols-[2fr_1fr]" },
+                    video { id: "{screen}", class: if shared() { "aspect-video w-full rounded-lg bg-black" } else { "hidden" }, autoplay: true, controls: true, muted: true, "aria-label": "The candidate's screen" }
+                    video { id: "{view}", class: "aspect-video w-full rounded-lg bg-black", autoplay: true, controls: true, "aria-label": "The candidate's camera" }
+                }
                 div { class: "mt-3 flex items-center justify-between",
                     p { class: "text-soft", role: "status", "{text}" }
                     Button { look: Look::Secondary, icon: Icon::Stop, onclick: move |_| { js::stop("observe"); watching.set(false); status.set(String::new()); }, "Stop watching" }
