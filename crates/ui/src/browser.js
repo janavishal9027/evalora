@@ -159,6 +159,9 @@ if (!window.evalora) {
     };
   };
 
+  /** Android's activity, in `MainActivity.kt`. Nothing listens on the other systems. */
+  const tellAndroid = (message) => window.evaloraApp?.postMessage(JSON.stringify(message));
+
   window.evalora = {
     /** What the system hands to the app. Android's activity sends these events. */
     system: async (bridge) => {
@@ -166,10 +169,10 @@ if (!window.evalora) {
       const back = () => post(bridge, "back");
       window.addEventListener("evalora-link", link);
       window.addEventListener("evalora-back", back);
-      window.evaloraApp?.ready();
+      tellAndroid({ do: "ready" });
       await until("system", () => { window.removeEventListener("evalora-link", link); window.removeEventListener("evalora-back", back); });
     },
-    leave: () => window.evaloraApp?.leave(),
+    leave: () => tellAndroid({ do: "leave" }),
 
     stop: (name) => { const stop = running.get(name); running.delete(name); stop?.(); },
 
@@ -190,7 +193,9 @@ if (!window.evalora) {
     /** Hands a file to the person. Resolves to where it went, or null. */
     save: async (name, type, data) => {
       if (window.evaloraApp) {
-        return evaloraApp.save(name, type, data) ? "Saved to your Downloads folder." : null;
+        const answer = new Promise((resolve) => { evaloraApp.onmessage = ({ data }) => resolve(data); });
+        tellAndroid({ do: "save", name, type, data });
+        return await answer === "saved" ? "Saved to your Downloads folder." : null;
       }
       if (/iPhone|iPad/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1)) {
         const files = [new File([bytes(data)], name, { type })];

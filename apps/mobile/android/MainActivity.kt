@@ -5,13 +5,16 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Base64
-import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.webkit.WebViewCompat
 import org.json.JSONObject
 
 // The generated Kotlin files next to this one expect it here.
 typealias BuildConfig = io.github.janavishal9027.evalora.BuildConfig
+
+/** Where Dioxus serves the app's page. */
+private const val HOME = "https://dioxus.index.html"
 
 /**
  * Passes on what the Rust side can't receive from Android: links, the Back
@@ -43,7 +46,19 @@ class MainActivity : WryActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         page = webView
-        webView.addJavascriptInterface(Bridge(), "evaloraApp")
+        // Reaches only the app's own page, and not the frame with the code editor.
+        WebViewCompat.addWebMessageListener(webView, "evaloraApp", setOf(HOME)) { _, message, _, _, reply ->
+            val request = JSONObject(message.data ?: "{}")
+            when (request.optString("do")) {
+                "ready" -> {
+                    listening = true
+                    deliver()
+                }
+                // Keeps the app running, unlike closing it.
+                "leave" -> moveTaskToBack(true)
+                "save" -> reply.postMessage(if (save(request)) "saved" else "failed")
+            }
+        }
     }
 
     private fun take(intent: Intent?) {
@@ -64,26 +79,14 @@ class MainActivity : WryActivity() {
         page?.evaluateJavascript("dispatchEvent(new CustomEvent('$event', { detail: $data }))", null)
     }
 
-    /** What the page can call. Android runs these outside the main thread. */
-    private inner class Bridge {
-        @JavascriptInterface
-        fun ready() = runOnUiThread {
-            listening = true
-            deliver()
+    /** Writes a file to Downloads, which needs no permission from Android 10 on. */
+    private fun save(request: JSONObject): Boolean = runCatching {
+        val details = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, request.getString("name"))
+            put(MediaStore.MediaColumns.MIME_TYPE, request.getString("type"))
         }
-
-        /** Keeps the app running, unlike closing it. */
-        @JavascriptInterface
-        fun leave() = runOnUiThread { moveTaskToBack(true) }
-
-        @JavascriptInterface
-        fun save(name: String, type: String, data: String): Boolean = runCatching {
-            val details = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, type)
-            }
-            val file = checkNotNull(contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, details))
-            checkNotNull(contentResolver.openOutputStream(file)).use { it.write(Base64.decode(data, Base64.DEFAULT)) }
-        }.isSuccess
-    }
+        val file = checkNotNull(contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, details))
+        val bytes = Base64.decode(request.getString("data"), Base64.DEFAULT)
+        checkNotNull(contentResolver.openOutputStream(file)).use { it.write(bytes) }
+    }.isSuccess
 }
