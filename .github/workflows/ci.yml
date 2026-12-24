@@ -147,12 +147,14 @@ jobs:
           sha256sum --check --ignore-missing $name.sha256
           mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # Maven Central sometimes refuses to serve the many machines that share an address.
+      - name: Get the Android libraries from a copy of Maven Central
+        run: install -D --mode=644 .github/maven-central-copy.gradle ~/.gradle/init.d/maven-central-copy.gradle
       - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-${{ env.DX_VERSION }}-${{ hashFiles('apps/mobile/Dioxus.toml') }}
+          key: gradle-${{ env.DX_VERSION }}-${{ hashFiles('apps/mobile/Dioxus.toml', '.github/maven-central-copy.gradle') }}
           restore-keys: gradle-
       # The runner image has the Android SDK and NDK.
       - name: Build the app

@@ -1,0 +1,9 @@
+// Asks Google's copy of Maven Central for libraries first. Maven Central answers
+// "429 Too Many Requests" when too many machines share an address, and GitHub's
+// machines do. What the copy doesn't have still comes from the usual places.
+def copy = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+allprojects {
+    buildscript.repositories.maven { url = copy }
+    repositories.maven { url = copy }
+}

@@ -90,6 +90,8 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 
 The emulator runs without Google Play services, because they restart several times on a new phone, which can end the app at any moment of the test.
 
+In CI, the Android builds take their libraries from [Google's copy of Maven Central](../.github/maven-central-copy.gradle) and keep them between runs, because Maven Central often refuses GitHub's shared addresses with "429 Too Many Requests". Builds on your own computer use Maven Central as usual.
+
 | Suite | Covers |
 |---|---|
 | `crates/*/src` unit tests | Validation, roles, scoring, session flow, prompts, providers, voice detection, encryption |
