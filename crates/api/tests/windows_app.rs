@@ -56,6 +56,11 @@ window.__find = (kind, name) => {
 };
 true"#;
 
+/// Windows 11 refuses about one in 16,000 of the web view's connections: it picks port 65535
+/// for them, which never works (<https://crbug.com/572515601>). The app connects again by
+/// itself, and the tests only get further when it has.
+const PORT_REFUSED: &str = "net::ERR_NO_BUFFER_SPACE";
+
 /// One running program and the page in its window.
 struct Tab {
     page: Page,
@@ -160,7 +165,7 @@ impl Tab {
         let (one, two) = (problems.clone(), problems.clone());
         tokio::spawn(async move {
             while let Some(event) = logged.next().await {
-                if event.entry.level == LogEntryLevel::Error {
+                if event.entry.level == LogEntryLevel::Error && !event.entry.text.contains(PORT_REFUSED) {
                     let url = event.entry.url.clone().unwrap_or_default();
                     one.lock().unwrap().push(format!("{} {url}", event.entry.text));
                 }
