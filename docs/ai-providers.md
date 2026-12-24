@@ -10,6 +10,8 @@ Evalora uses AI for four things, and you choose a model for each under **Project
 
 If **Test** answers "The provider rejected the API key", the provider doesn't know the key: it was deleted, disabled or has expired, or it is of the wrong kind. OpenRouter's [management keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys), for example, look like normal keys but can't be used for chat. Create a new key on the provider's website, press the pencil next to the provider in Evalora and save the new key there.
 
+If it answers "Provider returned error" and names a company, that company runs the model behind OpenRouter and refused the request. Your key is fine. Free models do this now and then: choose a model that another company runs, and see [below](#practising-for-free) for keeping a second one ready.
+
 Models are named by their **ID**, such as `google/gemma-4-26b-a4b-it`, not by the title on the provider's website. Press **Test** after saving: it sends each model a tiny request.
 
 If there are several providers, the lowest **Order** is used first and the next one takes over when it fails. This works separately for chat, speech to text and text to speech, so one provider can do the chat and another the listening.
@@ -25,6 +27,8 @@ Checked in December 2026. Providers change their free offers often.
 | Voice | Leave **Text to speech** empty | Free |
 
 Each practice answer takes one chat request.
+
+**Keep a second free model ready**, because each one is run by a single company and can stop working for a while. Add OpenRouter a second time with the same key, a higher **Order** and a model from another company, such as `z-ai/glm-5.3:free`. Evalora then changes over by itself. Both share the same daily limit.
 
 **OpenRouter's speech models aren't free without credit.** Some IDs end in `:free`, such as `fish-audio/transcribe-2-pro:free`, but OpenRouter answers "This request requires at least $0.50 in balance for audio" (error 402) until you have added some.
 

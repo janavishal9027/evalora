@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
-use crate::http::{check, send_error, sse_json};
+use crate::http::{check, reply_error, send_error, sse_json};
 use crate::{AiError, ChatModel, ChatRequest, ChatRole, ModelInfo, TextStream};
 
 /// Any server that speaks the OpenAI chat completions API: OpenAI itself,
@@ -86,7 +86,7 @@ impl ChatModel for OpenAiModel {
     async fn complete(&self, request: &ChatRequest) -> Result<String, AiError> {
         let body: Value = self.send(request, false).await?.json().await?;
         let choice = &body["choices"][0];
-        if let Some(error) = finish_error(choice) {
+        if let Some(error) = reply_error(&body).or_else(|| finish_error(choice)) {
             return Err(error);
         }
         match choice.pointer("/message/content").and_then(Value::as_str) {
@@ -103,6 +103,9 @@ impl ChatModel for OpenAiModel {
                     Ok(event) => event,
                     Err(error) => return Some(Err(error)),
                 };
+                if let Some(error) = reply_error(&event) {
+                    return Some(Err(error));
+                }
                 let choice = &event["choices"][0];
                 if let Some(text) = choice.pointer("/delta/content").and_then(Value::as_str)
                     && !text.is_empty()
