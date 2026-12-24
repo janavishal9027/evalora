@@ -42,7 +42,15 @@ case "$platform" in
     xcrun simctl spawn booted defaults write com.apple.launchservices.schemeapproval \
       "com.apple.CoreSimulator.CoreSimulatorBridge-->evalora" -string "$app"
     swiftc read-image.swift -o "$work/read-image"
-    open_link() { xcrun simctl openurl booted "$1"; }
+    # A simulator that has only just started can be too busy to answer in time.
+    open_link() {
+      for _ in 1 2 3; do
+        if xcrun simctl openurl booted "$1"; then return; fi
+        echo "::notice::ios ($SECONDS s): the simulator didn't open the link, so the test asks again"
+        sleep 10
+      done
+      return 1
+    }
     screen() { xcrun simctl io booted screenshot "$work/screen.png" >&2 && "$work/read-image" "$work/screen.png"; }
     windows() { echo 1; }
     phone_log() { :; }
