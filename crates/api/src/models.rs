@@ -8,7 +8,7 @@ use evalora_database::ProviderRow;
 use evalora_domain::ProviderKind;
 use evalora_security::{check_url, is_public_ip};
 use evalora_voice_engine::{
-    OpenAiSpeechToText, OpenAiTextToSpeech, SpeechEndpoint, SpeechToText, TextToSpeech,
+    FallbackSpeech, OpenAiSpeechToText, OpenAiTextToSpeech, SpeechEndpoint, SpeechToText, TextToSpeech,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use uuid::Uuid;
@@ -55,7 +55,8 @@ pub fn key_context(organization: Uuid) -> String {
 impl AppState {
     pub(crate) async fn models(&self, organization: Uuid) -> ApiResult<Models> {
         let mut chat: Vec<Arc<dyn ChatModel>> = Vec::new();
-        let mut models = Models::default();
+        let mut hearing: Vec<Arc<dyn SpeechToText>> = Vec::new();
+        let mut speaking: Vec<Arc<dyn TextToSpeech>> = Vec::new();
         for provider in self.db().active_providers(organization).await? {
             let loaded = match self.connect(&provider) {
                 Ok(loaded) => loaded,
@@ -66,11 +67,14 @@ impl AppState {
                 }
             };
             chat.extend(loaded.chat);
-            models.speech_to_text = models.speech_to_text.or(loaded.speech_to_text);
-            models.text_to_speech = models.text_to_speech.or(loaded.text_to_speech);
+            hearing.extend(loaded.speech_to_text);
+            speaking.extend(loaded.text_to_speech);
         }
-        models.chat = FallbackModel::new(chat).map(|model| Arc::new(model) as Arc<dyn ChatModel>);
-        Ok(models)
+        Ok(Models {
+            chat: FallbackModel::new(chat).map(|model| Arc::new(model) as _),
+            speech_to_text: FallbackSpeech::new(hearing).map(|speech| Arc::new(speech) as _),
+            text_to_speech: FallbackSpeech::new(speaking).map(|speech| Arc::new(speech) as _),
+        })
     }
 
     /// Builds the clients of a single provider.
@@ -86,6 +90,7 @@ impl AppState {
         let (http, base_url) = match row.kind {
             ProviderKind::OpenAi => (&inner.http, OpenAiModel::OPENAI_URL.to_owned()),
             ProviderKind::OpenRouter => (&inner.http, OpenAiModel::OPENROUTER_URL.to_owned()),
+            ProviderKind::HuggingFace => (&inner.http, OpenAiModel::HUGGING_FACE_URL.to_owned()),
             ProviderKind::Gemini => (&inner.http, GeminiModel::URL.to_owned()),
             ProviderKind::Claude => (&inner.http, String::new()),
             ProviderKind::Ollama | ProviderKind::OpenAiCompatible => {

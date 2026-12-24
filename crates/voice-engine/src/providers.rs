@@ -77,7 +77,8 @@ impl SpeechToText for OpenAiSpeechToText {
         let response =
             self.0.post("/audio/transcriptions").multipart(form).send().await.map_err(unreachable)?;
         let reply: Reply = check(response).await?.json().await.map_err(unreachable)?;
-        Ok(reply.text.trim().to_owned())
+        // Some servers put each phrase on a line of its own.
+        Ok(reply.text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 }
 

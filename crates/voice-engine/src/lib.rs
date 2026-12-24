@@ -5,6 +5,7 @@
 //! interviewer's reply to a [`TextToSpeech`] provider one sentence at a time, so
 //! speech starts before the whole reply exists.
 
+mod fallback;
 mod providers;
 mod sentences;
 mod vad;
@@ -13,6 +14,7 @@ mod wav;
 use async_trait::async_trait;
 use bytes::Bytes;
 
+pub use fallback::FallbackSpeech;
 pub use providers::{OpenAiSpeechToText, OpenAiTextToSpeech, SpeechEndpoint};
 pub use sentences::SentenceSplitter;
 pub use vad::{Vad, VadConfig, VadEvent};
