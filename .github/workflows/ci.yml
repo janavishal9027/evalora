@@ -36,6 +36,11 @@ jobs:
           sha256sum --check --ignore-missing $name.sha256
           mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # The runner image has the Android SDK and NDK.
+      - name: Let a new theme close the window
+        if: matrix.attempt > 3
+        run: |
+          sed -i 's/assetsPaths|//' apps/mobile/android/AndroidManifest.xml
+          echo EXPECT_RESTART=1 >> "$GITHUB_ENV"
       - name: Build the app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"

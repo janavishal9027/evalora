@@ -2,7 +2,9 @@ package dev.dioxus.main
 
 import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.WebView
@@ -16,9 +18,15 @@ typealias BuildConfig = io.github.janavishal9027.evalora.BuildConfig
 /** Where Dioxus serves the app's page. */
 private const val HOME = "https://dioxus.index.html"
 
+/** Whether this process already has or had a window. */
+private var used = false
+
 /**
  * Passes on what the Rust side can't receive from Android: links, the Back
  * button and files to save. The other half is `system` in `browser.js`.
+ *
+ * The Rust side starts with the first window and can't move to another one, so
+ * every window gets a process of its own.
  */
 class MainActivity : WryActivity() {
     private var page: WebView? = null
@@ -31,6 +39,11 @@ class MainActivity : WryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // A restored app has already followed its link.
         if (savedInstanceState == null) take(intent)
+        if (used) {
+            openAgain()
+            endProcess()
+        }
+        used = true
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -43,6 +56,22 @@ class MainActivity : WryActivity() {
         super.onNewIntent(intent)
         take(intent)
     }
+
+    override fun onDestroy() {
+        // Android closes the window only to open it again.
+        if (isChangingConfigurations) openAgain()
+        // Dioxus would do the same, but while its threads are still running, which
+        // Android takes for a crash.
+        endProcess()
+        super.onDestroy()
+    }
+
+    /** Asks Android for a new window, with the link that the page hasn't received yet. */
+    private fun openAgain() {
+        startActivity(Intent.makeRestartActivityTask(componentName).setData(link?.let(Uri::parse)))
+    }
+
+    private fun endProcess() = Process.killProcess(Process.myPid())
 
     override fun onWebViewCreate(webView: WebView) {
         page = webView
