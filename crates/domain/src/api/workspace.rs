@@ -141,6 +141,21 @@ impl AiProviderInput {
         let speech = !self.stt_model.trim().is_empty() || !self.tts_model.trim().is_empty();
         let has_speech = !matches!(self.kind, ProviderKind::Claude | ProviderKind::Gemini);
         v.check(!speech || has_speech, "stt_model", "Evalora has no speech support for this provider.");
+        // Providers list models as "Google: Gemma 4 31B", but only take google/gemma-4-31b-it.
+        // Your own server may name its models as it likes.
+        if !matches!(self.kind, ProviderKind::Ollama | ProviderKind::OpenAiCompatible) {
+            for (model, field) in [
+                (&self.chat_model, "chat_model"),
+                (&self.stt_model, "stt_model"),
+                (&self.tts_model, "tts_model"),
+            ] {
+                v.check(
+                    !model.trim().contains(char::is_whitespace),
+                    field,
+                    "Enter the model's ID, not its display name. An ID has no spaces.",
+                );
+            }
+        }
         v.finish()
     }
 }
@@ -231,4 +246,23 @@ pub struct DailyActivity {
 pub struct Count {
     pub label: String,
     pub count: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_named_by_its_id() {
+        let accepts = |kind, model: &str| {
+            let input = serde_json::json!({
+                "name": "X", "kind": kind, "base_url": "https://ai.example.com", "chat_model": model, "is_enabled": true
+            });
+            serde_json::from_value::<AiProviderInput>(input).unwrap().validate().is_ok()
+        };
+        assert!(!accepts(ProviderKind::OpenRouter, "Google: Gemma 4 26B A4B"));
+        assert!(!accepts(ProviderKind::Claude, "Claude Opus 5.6"));
+        assert!(accepts(ProviderKind::OpenRouter, " google/gemma-4-26b-a4b-it:free "));
+        assert!(accepts(ProviderKind::OpenAiCompatible, "My local model"));
+    }
 }
