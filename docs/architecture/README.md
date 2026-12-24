@@ -156,7 +156,7 @@ Dioxus draws in the system's web view on all three platforms, so the same small 
 | Apps for Windows, Android and iOS, and no web app | A product decision. The cost is that candidates install an app before an interview. The server keeps small pages for links, so emails still work everywhere |
 | Runtime-checked SQL | Contributors can build without a database. Integration tests run every repository against real PostgreSQL |
 | Reads return JSON built by PostgreSQL | One query returns a record with its nested lists, straight into the API types. There are no N+1 queries and no second set of row types |
-| Access token in memory, refresh token in the web view's local storage | Only the app itself can read that storage. Each server has its own entry, so a token never goes to another one |
+| Access token in memory, refresh token in the web view's IndexedDB | Only the app itself can read that storage. Each server has its own entry, so a token never goes to another one. Unlike local storage, which Android's web view saves only after five seconds, it is written at once. An old token counts as stolen, so losing the newest one would sign the person out |
 | No cookies and no CORS headers in the API | The apps send tokens in headers, so another website can't act for a signed-in person. One short-lived cookie remains, in the browser that signs in with Google or GitHub |
 | Google and GitHub sign-in in the system browser | People see the real address and use the sign-in they already have there. Google refuses web views inside apps |
 | Sign-out takes effect at once | Every request checks that the device is still signed in, instead of waiting for the access token to expire |

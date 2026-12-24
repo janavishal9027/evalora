@@ -159,6 +159,22 @@ if (!window.evalora) {
     };
   };
 
+  /** What the app remembers on this device, such as the sign-in. Android's web view
+      writes localStorage to the disk only after five seconds, so closing the app
+      before that would undo it. This is written at once. */
+  const opened = new Promise((resolve, reject) => {
+    const opening = indexedDB.open("evalora");
+    opening.onupgradeneeded = () => opening.result.createObjectStore("values");
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+  const remembered = async (mode, action) => {
+    const work = (await opened).transaction("values", mode, { durability: "strict" });
+    const answer = action(work.objectStore("values"));
+    await new Promise((resolve, reject) => { work.oncomplete = resolve; work.onabort = () => reject(work.error); });
+    return answer.result ?? null;
+  };
+
   /** Android's activity, in `MainActivity.kt`. Nothing listens on the other systems. */
   const tellAndroid = (message) => window.evaloraApp?.postMessage(JSON.stringify(message));
 
@@ -184,9 +200,9 @@ if (!window.evalora) {
     print: () => window.print(),
     theme: (name) => { document.documentElement.dataset.theme = name; evalora.set("theme", name); },
 
-    get: (key) => { try { return localStorage.getItem(`evalora.${key}`); } catch { return null; } },
-    set: (key, value) => {
-      try { value === null ? localStorage.removeItem(`evalora.${key}`) : localStorage.setItem(`evalora.${key}`, value); } catch { /* storage is off */ }
+    get: async (key) => { try { return await remembered("readonly", (values) => values.get(key)); } catch { return null; } },
+    set: async (key, value) => {
+      try { await remembered("readwrite", (values) => value === null ? values.delete(key) : values.put(value, key)); } catch { /* storage is off */ }
     },
 
     copy: async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } },
