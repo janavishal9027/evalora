@@ -10,7 +10,6 @@ services:
     environment:
       DATABASE_URL: postgres://evalora:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/evalora
       BIND_ADDR: 0.0.0.0:8080
-      STATIC_DIR: /app/web
       STORAGE_DIR: /data
     ports:
       # Only this machine by default. Put a reverse proxy with HTTPS in front.
