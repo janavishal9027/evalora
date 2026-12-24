@@ -74,7 +74,7 @@ fn Overview(totals: Totals) -> Element {
                 BarChart { title: "Daily Interviews & Questions", days, series: vec![line("Interviews", 4, |day| day.interviews), line("Questions", 5, |day| day.questions)] }
             }
             div { class: "grid gap-4 sm:grid-cols-2",
-                StatCard { icon: Icon::Practice, label: "Average Score", value: score_text(totals.average_score), note: "Out of 10, over evaluated sessions" }
+                StatCard { icon: Icon::Target, label: "Average Score", value: score_text(totals.average_score), note: "Out of 10, over evaluated sessions" }
                 StatCard { icon: Icon::Users, label: "Active Candidates", value: totals.active_candidates.to_string(), note: "Took part in this period" }
             }
             div { class: "grid gap-6 lg:grid-cols-3",

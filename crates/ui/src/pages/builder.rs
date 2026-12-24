@@ -2,15 +2,14 @@
 //! interviews and the question library all use them.
 
 use dioxus::prelude::*;
-use evalora_domain::api::{ChoiceOption, Criterion, InterviewInput, Page, Question, QuestionInput, TestCase};
+use evalora_domain::api::{ChoiceOption, InterviewInput, InterviewSettings, QuestionInput, TestCase};
 use evalora_domain::{Difficulty, FollowUpDepth, InterviewKind, QuestionKind, Tone, ValidationErrors};
 
-use crate::api::with_query;
 use crate::components::{
-    Badge, Button, Card, Dialog, Empty, Glyph, Icon, Look, Menu, MenuItem, Pick, SearchBox, Select, Shaded,
-    Switch, TagInput, TextArea, TextInput, known_language, language_options,
+    Button, Card, Glyph, Icon, Look, Pick, Select, Switch, TagInput, TextArea, TextInput, known_language,
+    language_options,
 };
-use crate::state::{use_app, use_editing, use_fetch};
+use crate::state::{Action, use_app, use_editing};
 
 const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
@@ -42,21 +41,25 @@ pub fn LanguageSelect(value: String, onchange: EventHandler<String>) -> Element 
     if !options.iter().any(|(id, _)| *id == value) {
         options.push((value.clone(), value.clone()));
     }
-    rsx! { Select { label: "Interview language", value, options, onchange } }
+    rsx! { Select { label: "Language", value, options, onchange } }
 }
 
 /// Minutes as text, where empty means no target.
 #[component]
 pub fn MinutesInput(
+    label: String,
+    #[props(default)] placeholder: String,
+    #[props(default = "Guides pacing. The interview is never cut off.".into())] hint: String,
     value: Option<i32>,
     onchange: EventHandler<Option<i32>>,
     #[props(default)] error: Option<String>,
 ) -> Element {
     rsx! {
         TextInput {
-            label: "Target length (minutes)",
+            label,
+            placeholder,
             kind: "number",
-            hint: "Guides pacing. The interview is never cut off.",
+            hint,
             error,
             value: value.map(|minutes| minutes.to_string()).unwrap_or_default(),
             oninput: move |text: String| onchange.call(text.trim().parse().ok()),
@@ -89,202 +92,55 @@ pub fn tidy_question(question: &mut QuestionInput) {
 
 pub const fn kind_icon(kind: QuestionKind) -> Icon {
     match kind {
-        QuestionKind::OpenEnded | QuestionKind::Behavioral => Icon::Interviews,
-        QuestionKind::SingleChoice | QuestionKind::MultipleChoice => Icon::List,
+        QuestionKind::OpenEnded => Icon::Interviews,
+        QuestionKind::Behavioral => Icon::Users,
+        QuestionKind::SingleChoice => Icon::Choice,
+        QuestionKind::MultipleChoice => Icon::Checklist,
         QuestionKind::Coding => Icon::Code,
         QuestionKind::SystemDesign | QuestionKind::Whiteboard => Icon::Board,
         QuestionKind::Scenario => Icon::Lightbulb,
     }
 }
 
-/// The list of questions, edited in place and saved together.
-#[component]
-pub fn QuestionList(
-    draft: Signal<InterviewInput>,
-    errors: ValidationErrors,
-    #[props(default)] readonly: bool,
-) -> Element {
-    let mut draft = draft;
-    let mut open = use_signal(|| None::<usize>);
-    let mut dragged = use_signal(|| None::<usize>);
-    let mut from_library = use_signal(|| false);
-    let questions = draft.read().questions.clone();
-    let last = questions.len().saturating_sub(1);
-    let mut shift = move |from: usize, to: usize| {
-        let mut draft = draft.write();
-        if from < draft.questions.len() && to < draft.questions.len() {
-            let question = draft.questions.remove(from);
-            draft.questions.insert(to, question);
-            open.set(None);
-        }
-    };
-    let invalid: Vec<bool> = (0..questions.len())
-        .map(|i| errors.keys().any(|key| key.starts_with(&format!("questions[{i}]."))))
-        .collect();
-    rsx! {
-        if questions.is_empty() {
-            Empty { icon: Icon::Question, title: "No questions yet", text: "Add your own, or bring some in from the question library." }
-        }
-        ol { class: "grid gap-3",
-            for (index , question) in questions.into_iter().enumerate() {
-                li {
-                    key: "{index}",
-                    class: if invalid[index] { "rounded-lg border border-danger bg-surface" } else { "rounded-lg border border-line bg-surface" },
-                    class: if dragged() == Some(index) { "opacity-50" },
-                    ondragover: move |event| event.prevent_default(),
-                    ondrop: move |event| {
-                        event.prevent_default();
-                        if let Some(from) = dragged.take() {
-                            shift(from, index);
-                        }
-                    },
-                    div { class: "flex items-start gap-3 p-4",
-                        if !readonly {
-                            span {
-                                class: "mt-1 hidden cursor-grab text-soft md:block",
-                                title: "Drag to reorder",
-                                draggable: true,
-                                ondragstart: move |_| dragged.set(Some(index)),
-                                ondragend: move |_| dragged.set(None),
-                                Glyph { icon: Icon::Grip }
-                            }
-                        }
-                        span { class: "grid size-6 shrink-0 place-items-center rounded-full bg-tint text-xs font-semibold text-accent", "{index + 1}" }
-                        button {
-                            r#type: "button",
-                            class: "min-w-0 flex-1 text-left",
-                            "aria-expanded": open() == Some(index),
-                            onclick: move |_| open.set(if open() == Some(index) { None } else { Some(index) }),
-                            span { class: "block font-medium [overflow-wrap:anywhere]",
-                                if question.text.is_empty() { span { class: "text-soft", "New question" } } else { "{question.text}" }
-                            }
-                            span { class: "mt-2 flex flex-wrap gap-1.5",
-                                Badge { icon: kind_icon(question.kind), "{question.kind.label()}" }
-                                Badge { shade: question.difficulty.shade(), "{question.difficulty.label()}" }
-                                if !question.section.is_empty() {
-                                    Badge { "{question.section}" }
-                                }
-                            }
-                        }
-                        if !readonly {
-                            Menu { label: "Actions for question {index + 1}", class: "size-8 justify-center text-soft", trigger: rsx! { Glyph { icon: Icon::More } },
-                                if index > 0 {
-                                    MenuItem { icon: Icon::Up, onclick: move |()| shift(index, index - 1), "Move up" }
-                                }
-                                if index < last {
-                                    MenuItem { icon: Icon::Down, onclick: move |()| shift(index, index + 1), "Move down" }
-                                }
-                                MenuItem {
-                                    icon: Icon::Copy,
-                                    onclick: move |()| {
-                                        let mut draft = draft.write();
-                                        let copy = QuestionInput { id: None, ..draft.questions[index].clone() };
-                                        draft.questions.insert(index + 1, copy);
-                                    },
-                                    "Duplicate"
-                                }
-                                MenuItem {
-                                    icon: Icon::Trash,
-                                    danger: true,
-                                    onclick: move |()| {
-                                        draft.write().questions.remove(index);
-                                        open.set(None);
-                                    },
-                                    "Remove"
-                                }
-                            }
-                        }
-                    }
-                    if open() == Some(index) {
-                        div { class: "border-t border-line p-4",
-                            QuestionForm {
-                                question,
-                                errors: errors_under(&errors, &format!("questions[{index}].")),
-                                readonly,
-                                onchange: move |question| draft.write().questions[index] = question,
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if !readonly {
-            div { class: "mt-4 flex flex-wrap gap-2",
-                Button {
-                    look: Look::Secondary,
-                    icon: Icon::Plus,
-                    onclick: move |_| {
-                        let mut draft = draft.write();
-                        draft.questions.push(QuestionInput::default());
-                        open.set(Some(draft.questions.len() - 1));
-                    },
-                    "Add question"
-                }
-                Button { look: Look::Secondary, icon: Icon::Bank, onclick: move |_| from_library.set(true), "From the library" }
-            }
-        }
-        if from_library() {
-            LibraryPicker {
-                onclose: move |()| from_library.set(false),
-                onpick: move |question: QuestionInput| draft.write().questions.push(QuestionInput { id: None, ..question }),
-            }
-        }
+/// The settings of a new interview: every channel, and only for people who are invited.
+pub fn new_settings() -> InterviewSettings {
+    InterviewSettings {
+        ai_tone: Tone::Friendly,
+        target_minutes: Some(20),
+        video_enabled: true,
+        invite_only: true,
+        recording_enabled: true,
+        ..Default::default()
     }
 }
 
+/// An action's failure together with the first field it is about.
+pub fn explain(action: Action) -> Option<String> {
+    let message = action.message()?;
+    let errors = action.errors();
+    let first = errors.iter().next().map(|(field, text)| format!(" {}: {text}", describe_field(field)));
+    Some(message + &first.unwrap_or_default())
+}
+
+/// Turns `questions[2].text` into words.
+fn describe_field(field: &str) -> String {
+    let words = field.replace(['_', '.'], " ");
+    let numbered = words.split_once('[').and_then(|(list, rest)| {
+        let (index, name) = rest.split_once(']')?;
+        let position = index.parse::<usize>().ok()? + 1;
+        Some(format!("{} {position}{name}", list.trim_end_matches('s')))
+    });
+    let text = numbered.unwrap_or(words);
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// The part of an interview's errors that belongs to one row.
-fn errors_under(errors: &ValidationErrors, prefix: &str) -> ValidationErrors {
+pub fn errors_under(errors: &ValidationErrors, prefix: &str) -> ValidationErrors {
     errors
         .iter()
         .filter_map(|(key, text)| Some((key.strip_prefix(prefix)?.to_owned(), text.clone())))
         .collect()
-}
-
-#[component]
-fn LibraryPicker(onclose: EventHandler<()>, onpick: EventHandler<QuestionInput>) -> Element {
-    let app = use_app();
-    let mut search = use_signal(String::new);
-    let mut added = use_signal(Vec::new);
-    let page = use_fetch::<Page<Question>>(move || {
-        with_query(
-            &format!("/orgs/{}/questions", app.org()),
-            &[("library", "true"), ("search", &search.read()), ("limit", "50")],
-        )
-    });
-    rsx! {
-        Dialog { title: "Add from the library", wide: true, onclose,
-            SearchBox { placeholder: "Search the library", onsearch: move |text| search.set(text) }
-            div { class: "mt-4 min-h-40",
-                {page.view(move |list| rsx! {
-                    if list.items.is_empty() {
-                        Empty { icon: Icon::Bank, title: "Nothing here yet", text: "Save questions to the library from the Questions page." }
-                    }
-                    ul { class: "divide-y divide-line",
-                        for (id , question) in list.items.into_iter().map(|question| (question.id(), question)) {
-                            li { key: "{id}", class: "flex items-center gap-3 py-3",
-                                div { class: "min-w-0 flex-1",
-                                    p { class: "[overflow-wrap:anywhere]", "{question.content.text}" }
-                                    p { class: "mt-1 text-xs text-soft", "{question.content.kind.label()} · {question.content.difficulty.label()}" }
-                                }
-                                Button {
-                                    look: Look::Secondary,
-                                    small: true,
-                                    disabled: added.read().contains(&id),
-                                    icon: if added.read().contains(&id) { Icon::Check } else { Icon::Plus },
-                                    onclick: move |_| {
-                                        added.write().push(id);
-                                        // A copy, so editing it leaves the library as it is.
-                                        onpick.call(QuestionInput { id: None, ..question.content.clone() });
-                                    },
-                                    if added.read().contains(&id) { "Added" } else { "Add" }
-                                }
-                            }
-                        }
-                    }
-                })}
-            }
-        }
-    }
 }
 
 #[component]
@@ -297,31 +153,28 @@ pub fn QuestionForm(
     let edit = use_editing(&question, onchange);
     let error = |name: &str| errors.get(name).cloned();
     let single = question.kind == QuestionKind::SingleChoice;
+    let hidden = ["section", "expected_answer", "rubric", "follow_up_prompts"];
+    let has_hidden_error = hidden.iter().any(|name| errors.contains_key(*name));
     rsx! {
         fieldset { class: "grid gap-4", disabled: readonly,
-            div { class: "grid gap-4 sm:grid-cols-3",
-                Pick { label: "Type", value: question.kind, onchange: move |kind: QuestionKind| edit.change(|q| {
-                    q.kind = kind;
-                    if kind.is_choice() && q.options.is_empty() {
-                        q.options = vec![ChoiceOption::default(), ChoiceOption::default()];
-                    }
-                }) }
-                Pick { label: "Difficulty", value: question.difficulty, onchange: move |level: Difficulty| edit.change(|q| q.difficulty = level) }
-                TextInput { label: "Section", placeholder: "Such as “System design”", error: error("section"), value: question.section.clone(), oninput: move |text| edit.change(|q| q.section = text) }
+            TextArea { label: "Question text", rows: 2, placeholder: "Enter the question...", error: error("text"), value: question.text.clone(), oninput: move |text| edit.change(|q| q.text = text) }
+            div { class: "grid gap-4 sm:grid-cols-[11rem_1fr]",
+                Pick { label: "Type", value: question.kind, onchange: move |kind: QuestionKind| edit.change(|q| set_kind(q, kind)) }
+                TextArea { label: "Description (optional)", rows: 1, placeholder: "Helper text for the interviewee...", error: error("description"), value: question.description.clone(), oninput: move |text| edit.change(|q| q.description = text) }
             }
-            TextArea { label: "Question", rows: 3, error: error("text"), value: question.text.clone(), oninput: move |text| edit.change(|q| q.text = text) }
-            TextArea { label: "Details for the candidate", rows: 2, hint: "Shown under the question. Context, constraints or an example.", error: error("description"), value: question.description.clone(), oninput: move |text| edit.change(|q| q.description = text) }
 
             if question.kind.is_choice() {
                 div { class: "grid gap-2",
-                    p { class: "font-medium", if single { "Options (mark the correct one)" } else { "Options (mark every correct one)" } }
+                    p { class: "font-medium", "Options" }
+                    p { class: "text-xs text-soft", if single { "Mark the correct one. Candidates don't see the mark." } else { "Mark every correct one. Candidates don't see the marks." } }
                     for (index , option) in question.options.iter().cloned().enumerate() {
                         div { key: "{index}", class: "flex items-center gap-2",
                             input {
                                 r#type: if single { "radio" } else { "checkbox" },
                                 class: "size-4 accent-(--accent)",
                                 checked: option.is_correct,
-                                "aria-label": "Option {index + 1} is correct",
+                                title: "Correct",
+                                "aria-label": "Option {letter(index)} is correct",
                                 onchange: move |event| {
                                     let correct = event.checked();
                                     edit.change(|q| {
@@ -332,24 +185,28 @@ pub fn QuestionForm(
                                     });
                                 },
                             }
+                            span { class: "grid size-5 shrink-0 place-items-center rounded-full bg-raised text-[0.625rem] font-medium text-soft", "{letter(index)}" }
                             div { class: "flex-1",
-                                TextInput { name: "Option {index + 1}", value: option.label, oninput: move |text| edit.change(|q| q.options[index].label = text) }
+                                TextInput { name: "Option {letter(index)}", placeholder: "Option {letter(index)}", value: option.label, oninput: move |text| edit.change(|q| q.options[index].label = text) }
                             }
-                            Button { look: Look::Quiet, icon: Icon::Trash, label: "Remove option {index + 1}", onclick: move |_| edit.change(|q| { q.options.remove(index); }) }
+                            Button { look: Look::Quiet, small: true, icon: Icon::Close, label: "Remove option {letter(index)}", onclick: move |_| edit.change(|q| { q.options.remove(index); }) }
                         }
                     }
                     if let Some(message) = error("options") {
                         p { class: "text-xs text-danger", "{message}" }
                     }
-                    div { Button { look: Look::Secondary, small: true, icon: Icon::Plus, onclick: move |_| edit.change(|q| q.options.push(ChoiceOption::default())), "Add option" } }
+                    Button { look: Look::Secondary, small: true, icon: Icon::Plus, class: "w-full border-dashed", onclick: move |_| edit.change(|q| q.options.push(ChoiceOption::default())), "Add Option" }
                 }
             }
 
             if question.kind == QuestionKind::Coding {
-                div { class: "grid gap-4 sm:grid-cols-3",
-                    Select { label: "Starting language", value: known_language(&question.starter_language), options: language_options(), onchange: move |language| edit.change(|q| q.starter_language = language) }
+                div { class: "grid gap-2",
+                    div { class: "flex items-center justify-between gap-3",
+                        p { class: "font-medium", "Starter Code" }
+                        div { class: "w-36", Select { name: "Language of the starter code", value: known_language(&question.starter_language), options: language_options(), onchange: move |language| edit.change(|q| q.starter_language = language) } }
+                    }
+                    TextArea { name: "Starter code", mono: true, rows: 7, error: error("starter_code"), value: question.starter_code.clone(), oninput: move |text| edit.change(|q| q.starter_code = text) }
                 }
-                TextArea { label: "Starter code", mono: true, rows: 6, error: error("starter_code"), value: question.starter_code.clone(), oninput: move |text| edit.change(|q| q.starter_code = text) }
                 div { class: "grid gap-3",
                     div {
                         p { class: "font-medium", "Test cases" }
@@ -368,21 +225,99 @@ pub fn QuestionForm(
                     if let Some(message) = error("test_cases") {
                         p { class: "text-xs text-danger", "{message}" }
                     }
-                    div { Button { look: Look::Secondary, small: true, icon: Icon::Plus, onclick: move |_| edit.change(|q| q.test_cases.push(TestCase::default())), "Add test case" } }
+                    Button { look: Look::Secondary, small: true, icon: Icon::Plus, class: "w-full border-dashed", onclick: move |_| edit.change(|q| q.test_cases.push(TestCase::default())), "Add Test Case" }
                 }
             }
 
-            div { class: "grid gap-4 border-t border-line pt-4",
-                p { class: "flex items-center gap-2 text-xs text-soft", Glyph { icon: Icon::Lock, size: 14 } "Only your team and the AI interviewer see what follows." }
-                TextArea { label: "What a strong answer covers", error: error("expected_answer"), value: question.expected_answer.clone(), oninput: move |text| edit.change(|q| q.expected_answer = text) }
-                TextArea { label: "Scoring rubric", rows: 3, hint: "How to tell a weak, good and excellent answer apart.", error: error("rubric"), value: question.rubric.clone(), oninput: move |text| edit.change(|q| q.rubric = text) }
-                TextArea { label: "Follow-up ideas", rows: 3, hint: "One per line. The interviewer uses them when they fit.", error: error("follow_up_prompts"), value: question.follow_up_prompts.join("\n"), oninput: move |text: String| edit.change(|q| q.follow_up_prompts = text.split('\n').map(str::to_owned).collect()) }
+            Switch { label: "Required", text: "Candidates can skip an optional question.", on: question.is_required, disabled: readonly, onchange: move |on| edit.change(|q| q.is_required = on) }
+
+            details { class: "group/more rounded-md border border-line", open: has_hidden_error,
+                summary { class: "flex items-center gap-2 px-3 py-2 font-medium select-none",
+                    Glyph { icon: Icon::Lock, size: 14, class: "text-soft" }
+                    span { class: "min-w-0 flex-1", "Scoring and follow-ups"
+                        span { class: "ml-2 text-xs font-normal text-soft", "Only your team and the AI interviewer see this." }
+                    }
+                    Glyph { icon: Icon::ChevronDown, class: "text-soft transition-transform group-open/more:rotate-180" }
+                }
+                div { class: "grid gap-4 border-t border-line p-3",
+                    div { class: "grid gap-4 sm:grid-cols-2",
+                        Pick { label: "Difficulty", value: question.difficulty, onchange: move |level: Difficulty| edit.change(|q| q.difficulty = level) }
+                        TextInput { label: "Section", placeholder: "Such as “System design”", error: error("section"), value: question.section.clone(), oninput: move |text| edit.change(|q| q.section = text) }
+                    }
+                    TextArea { label: "What a strong answer covers", error: error("expected_answer"), value: question.expected_answer.clone(), oninput: move |text| edit.change(|q| q.expected_answer = text) }
+                    TextArea { label: "Scoring rubric", rows: 3, hint: "How to tell a weak, good and excellent answer apart.", error: error("rubric"), value: question.rubric.clone(), oninput: move |text| edit.change(|q| q.rubric = text) }
+                    TextArea { label: "Follow-up ideas", rows: 3, hint: "One per line. The interviewer uses them when they fit.", error: error("follow_up_prompts"), value: question.follow_up_prompts.join("\n"), oninput: move |text: String| edit.change(|q| q.follow_up_prompts = text.split('\n').map(str::to_owned).collect()) }
+                }
             }
         }
     }
 }
 
-/// Everything about an interview except its questions.
+/// A, B, C, as candidates see the options.
+fn letter(index: usize) -> char {
+    (b'A' + u8::try_from(index).unwrap_or(25).min(25)) as char
+}
+
+fn set_kind(question: &mut QuestionInput, kind: QuestionKind) {
+    question.kind = kind;
+    if kind.is_choice() && question.options.is_empty() {
+        question.options = vec![ChoiceOption::default(), ChoiceOption::default()];
+    }
+    if kind == QuestionKind::SingleChoice {
+        let mut correct = question.options.iter_mut().filter(|option| option.is_correct);
+        correct.next();
+        correct.for_each(|option| option.is_correct = false);
+    }
+}
+
+/// How candidates can take the interview. Chat or voice always stays on, and video needs voice.
+#[component]
+pub fn ChannelSwitches(
+    settings: InterviewSettings,
+    #[props(default)] disabled: bool,
+    onchange: EventHandler<InterviewSettings>,
+) -> Element {
+    let edit = use_editing(&settings, onchange);
+    rsx! {
+        div { class: "divide-y divide-line rounded-lg border border-line px-3 py-0.5",
+            Switch { icon: Icon::Interviews, label: "Chat", text: "Text messaging", on: settings.chat_enabled, disabled: disabled || !settings.voice_enabled, onchange: move |on| edit.change(|s| s.chat_enabled = on) }
+            Switch { icon: Icon::Mic, label: "Voice", text: "Speech conversation", on: settings.voice_enabled, disabled: disabled || !settings.chat_enabled, onchange: move |on| edit.change(|s| {
+                s.voice_enabled = on;
+                s.video_enabled &= on;
+            }) }
+            Switch { icon: Icon::Camera, label: "Video", text: "Camera & screen recording", on: settings.video_enabled, disabled: disabled || !settings.voice_enabled, onchange: move |on| edit.change(|s| s.video_enabled = on) }
+        }
+    }
+}
+
+#[component]
+pub fn AntiCheatingSwitch(
+    on: bool,
+    #[props(default)] disabled: bool,
+    onchange: EventHandler<bool>,
+) -> Element {
+    rsx! {
+        div { class: "rounded-lg border border-line px-3 py-0.5",
+            Switch { icon: Icon::Shield, label: "Enable Anti-Cheating", text: "Requires camera, mic & screen sharing. Monitors tab switches, blocks external paste, and detects multiple screens", on, disabled, onchange }
+            if on {
+                div { class: "mb-3 rounded-md bg-warn-tint px-3 py-2 text-xs text-warn",
+                    p { class: "font-medium", "When enabled, interviewees will experience:" }
+                    ul { class: "mt-1 list-inside list-disc space-y-0.5",
+                        li { "Camera, microphone, and screen sharing will be mandatory (cannot be skipped)" }
+                        li { "Tab switching and window focus loss will be tracked and flagged" }
+                        li { "Pasting content from outside the interview page will be blocked" }
+                        li { "Multiple monitor setups will be detected and warned against" }
+                        li { "A Windows computer is needed, because phones and tablets can't share their screen" }
+                    }
+                    p { class: "mt-1.5", "Candidates will be informed of these restrictions before starting. These are hints for a person to weigh. They can't prove or rule out cheating." }
+                }
+            }
+        }
+    }
+}
+
+/// The settings of an interview, in the order in which they matter. Questions and criteria are
+/// edited as cards.
 #[component]
 pub fn InterviewForm(
     draft: Signal<InterviewInput>,
@@ -401,106 +336,85 @@ pub fn InterviewForm(
         .map(|project| (project.id.to_string(), project.name.clone()))
         .collect::<Vec<_>>();
     rsx! {
-        fieldset { class: "grid items-start gap-6 lg:grid-cols-2", disabled: readonly,
+        fieldset { class: "grid gap-6", disabled: readonly,
             Card { title: "General",
                 div { class: "grid gap-4",
                     TextInput { label: "Title", error: error("title"), value: value.title, oninput: move |text| draft.write().title = text }
-                    div { class: "grid gap-4 sm:grid-cols-2",
+                    TextArea { label: "Description", rows: 2, hint: "Shown to candidates before they start.", error: error("description"), value: value.description, oninput: move |text| draft.write().description = text }
+                    TextArea { label: "Objective", rows: 2, placeholder: "What do you want to learn from this interview?", hint: "Only the AI and your team see it.", error: error("objective"), value: value.objective, oninput: move |text| draft.write().objective = text }
+                    TextArea { label: "Instructions for candidates", rows: 2, error: error("instructions"), value: value.instructions, oninput: move |text| draft.write().instructions = text }
+                    div { class: "grid gap-4 sm:grid-cols-3",
+                        MinutesInput { label: "Duration (minutes)", value: settings.target_minutes, error: error("target_minutes"), onchange: move |minutes| draft.write().settings.target_minutes = minutes }
                         Pick { label: "Interview type", value: value.kind, onchange: move |kind: InterviewKind| draft.write().kind = kind }
                         Select { label: "Project", value: value.project_id.to_string(), options: projects, onchange: move |id: String| if let Ok(id) = id.parse() { draft.write().project_id = id } }
                     }
-                    TextArea { label: "Description", rows: 2, hint: "Shown to candidates before they start.", error: error("description"), value: value.description, oninput: move |text| draft.write().description = text }
-                    TextArea { label: "Instructions for candidates", rows: 3, error: error("instructions"), value: value.instructions, oninput: move |text| draft.write().instructions = text }
-                    TextArea { label: "Objective", rows: 3, hint: "What you want to learn. Only the AI and your team see it.", error: error("objective"), value: value.objective, oninput: move |text| draft.write().objective = text }
                 }
             }
-            Card { title: "Role",
+            Card { title: "AI Configuration",
+                div { class: "grid gap-4",
+                    div { class: "grid gap-4 sm:grid-cols-2",
+                        TextInput { label: "AI Name", error: error("ai_name"), value: settings.ai_name.clone(), oninput: move |text| draft.write().settings.ai_name = text }
+                        Pick { label: "Tone", value: settings.ai_tone, onchange: move |tone: Tone| draft.write().settings.ai_tone = tone }
+                        Pick { label: "Follow-up Depth", value: settings.follow_up_depth, onchange: move |depth: FollowUpDepth| draft.write().settings.follow_up_depth = depth }
+                        LanguageSelect { value: value.language, onchange: move |language| draft.write().language = language }
+                    }
+                    TextArea { label: "Personality", rows: 2, placeholder: "Such as “a curious staff engineer who likes concrete examples”", error: error("ai_persona"), value: settings.ai_persona.clone(), oninput: move |text| draft.write().settings.ai_persona = text }
+                }
+            }
+            Card { title: "Communication Channels", text: "Choose how participants interact during the interview. At least one channel must be enabled.",
+                ChannelSwitches { settings: settings.clone(), disabled: readonly, onchange: move |settings| draft.write().settings = settings }
+                if let Some(message) = error("channels") {
+                    p { class: "mt-2 text-xs text-danger", "{message}" }
+                }
+            }
+            Card { title: "Anti-Cheating Mode",
+                AntiCheatingSwitch { on: settings.anti_cheating_enabled, disabled: readonly, onchange: move |on| draft.write().settings.anti_cheating_enabled = on }
+            }
+            Card { title: "Recording and integrity", text: "Candidates see what is monitored and have to agree before they start.",
+                div { class: "divide-y divide-line",
+                    Switch { icon: Icon::Sessions, label: "Record the candidate", text: "Audio in voice interviews, the camera in video interviews, and the screen when it is shared.", on: settings.recording_enabled, disabled: readonly, onchange: move |on| draft.write().settings.recording_enabled = on }
+                    Switch { icon: Icon::Shield, label: "Integrity events", text: "Notes when the candidate leaves the page or pastes text. These are hints for a person to weigh, not proof.", on: settings.notes_events(), disabled: readonly || settings.anti_cheating_enabled, onchange: move |on| draft.write().settings.integrity_enabled = on }
+                    Switch { icon: Icon::Expand, label: "Ask for full screen", text: "Not every device supports it, so candidates can continue without.", on: settings.require_fullscreen, disabled: readonly || !settings.notes_events(), onchange: move |on| draft.write().settings.require_fullscreen = on }
+                }
+            }
+            Card { title: "Role", text: "Helps the AI to ask and judge at the right level.",
                 div { class: "grid gap-4",
                     div { class: "grid gap-4 sm:grid-cols-2",
                         TextInput { label: "Job position", error: error("job_title"), value: value.job_title, oninput: move |text| draft.write().job_title = text }
                         TextInput { label: "Experience level", placeholder: "Such as “3 years”", error: error("experience_level"), value: value.experience_level, oninput: move |text| draft.write().experience_level = text }
                     }
                     TagInput { label: "Required skills", error: error("skills"), tags: value.skills, onchange: move |skills| draft.write().skills = skills }
-                    TextArea { label: "Job description", rows: 8, error: error("job_description"), value: value.job_description, oninput: move |text| draft.write().job_description = text }
+                    TextArea { label: "Job description", rows: 6, error: error("job_description"), value: value.job_description, oninput: move |text| draft.write().job_description = text }
                 }
             }
-            Card { title: "AI interviewer",
-                div { class: "grid gap-4",
-                    div { class: "grid gap-4 sm:grid-cols-2",
-                        TextInput { label: "Name", error: error("ai_name"), value: settings.ai_name.clone(), oninput: move |text| draft.write().settings.ai_name = text }
-                        Pick { label: "Communication style", value: settings.ai_tone, onchange: move |tone: Tone| draft.write().settings.ai_tone = tone }
-                    }
-                    TextArea { label: "Personality", rows: 2, placeholder: "Such as “a curious staff engineer who likes concrete examples”", error: error("ai_persona"), value: settings.ai_persona.clone(), oninput: move |text| draft.write().settings.ai_persona = text }
-                    Pick { label: "Follow-up depth", value: settings.follow_up_depth, onchange: move |depth: FollowUpDepth| draft.write().settings.follow_up_depth = depth }
-                    div { class: "grid gap-4 sm:grid-cols-2",
-                        LanguageSelect { value: value.language, onchange: move |language| draft.write().language = language }
-                        MinutesInput { value: settings.target_minutes, error: error("target_minutes"), onchange: move |minutes| draft.write().settings.target_minutes = minutes }
-                    }
-                }
-            }
-            Card { title: "Channels and access",
-                div { class: "divide-y divide-line",
-                    Switch { icon: Icon::Interviews, label: "Chat", text: "Candidates type their answers.", on: settings.chat_enabled, disabled: readonly, onchange: move |on| draft.write().settings.chat_enabled = on }
-                    Switch { icon: Icon::Mic, label: "Voice", text: "A spoken conversation.", on: settings.voice_enabled, disabled: readonly, onchange: move |on| draft.write().settings.voice_enabled = on }
-                    Switch { icon: Icon::Camera, label: "Video", text: "A spoken conversation with the camera on. Your team can watch live.", on: settings.video_enabled, disabled: readonly, onchange: move |on| draft.write().settings.video_enabled = on }
-                    Switch { icon: Icon::Lock, label: "Invite only", text: "Turns off the public link. Each candidate needs their own.", on: settings.invite_only, disabled: readonly, onchange: move |on| draft.write().settings.invite_only = on }
-                }
-                if let Some(message) = error("channels") {
-                    p { class: "mt-2 text-xs text-danger", "{message}" }
-                }
-            }
-            Card { title: "Recording and integrity", text: "Candidates see what is monitored and have to agree before they start.",
-                div { class: "divide-y divide-line",
-                    Switch { icon: Icon::Sessions, label: "Record the candidate", text: "Audio for voice interviews, audio and video for video interviews.", on: settings.recording_enabled, disabled: readonly, onchange: move |on| draft.write().settings.recording_enabled = on }
-                    Switch { icon: Icon::Shield, label: "Integrity events", text: "Notes when the candidate leaves the page or pastes text. These are hints for a person to weigh, not proof.", on: settings.integrity_enabled, disabled: readonly, onchange: move |on| draft.write().settings.integrity_enabled = on }
-                    Switch { icon: Icon::Expand, label: "Ask for full screen", text: "Not every device supports it, so candidates can continue without.", on: settings.require_fullscreen, disabled: readonly || !settings.integrity_enabled, onchange: move |on| draft.write().settings.require_fullscreen = on }
-                }
-            }
-            Card { title: "Evaluation criteria", text: "What the report scores, besides each answer. Higher weights count for more.",
-                div { class: "grid gap-3",
-                    for (index , criterion) in value.criteria.iter().cloned().enumerate() {
-                        CriterionRow {
-                            key: "{index}",
-                            index,
-                            criterion,
-                            errors: errors_under(&errors, &format!("criteria[{index}].")),
-                            onchange: move |criterion| draft.write().criteria[index] = criterion,
-                            onremove: move |()| { draft.write().criteria.remove(index); },
-                        }
-                    }
-                    div { Button { look: Look::Secondary, small: true, icon: Icon::Plus, onclick: move |_| draft.write().criteria.push(Criterion { name: String::new(), description: String::new(), weight: 1 }), "Add criterion" } }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn CriterionRow(
-    index: usize,
-    criterion: Criterion,
-    errors: ValidationErrors,
-    onchange: EventHandler<Criterion>,
-    onremove: EventHandler<()>,
-) -> Element {
-    let edit = use_editing(&criterion, onchange);
-    let weights = (1..=10).map(|weight| (weight.to_string(), format!("Weight {weight}"))).collect::<Vec<_>>();
-    rsx! {
-        div { class: "grid gap-2 rounded-md border border-line p-3",
-            div { class: "flex items-start gap-2",
-                div { class: "flex-1", TextInput { name: "Criterion {index + 1}", placeholder: "Such as “Problem solving”", error: errors.get("name").cloned(), value: criterion.name, oninput: move |text| edit.change(|c| c.name = text) } }
-                div { class: "w-28", Select { name: "Weight of criterion {index + 1}", value: criterion.weight.to_string(), options: weights, onchange: move |text: String| edit.change(|c| c.weight = text.parse().unwrap_or(1)) } }
-                Button { look: Look::Quiet, icon: Icon::Trash, label: "Remove criterion {index + 1}", onclick: move |_| onremove.call(()) }
-            }
-            TextArea { name: "What criterion {index + 1} means", rows: 2, placeholder: "What to look for", value: criterion.description, oninput: move |text| edit.change(|c| c.description = text) }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use evalora_domain::api::Criterion;
     use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn fields_read_like_words() {
+        assert_eq!(describe_field("questions[2].text"), "Question 3 text");
+        assert_eq!(describe_field("target_minutes"), "Target minutes");
+    }
+
+    #[test]
+    fn a_single_choice_keeps_one_correct_option() {
+        let option = |is_correct| ChoiceOption { label: "x".into(), is_correct };
+        let mut question =
+            QuestionInput { options: vec![option(false), option(true), option(true)], ..Default::default() };
+        set_kind(&mut question, QuestionKind::MultipleChoice);
+        assert_eq!(question.options.iter().filter(|option| option.is_correct).count(), 2);
+        set_kind(&mut question, QuestionKind::SingleChoice);
+        assert_eq!(question.options, [option(false), option(true), option(false)]);
+        assert_eq!((letter(0), letter(3)), ('A', 'D'));
+    }
 
     #[test]
     fn tidying_drops_leftovers_of_other_types() {

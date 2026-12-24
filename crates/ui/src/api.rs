@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use evalora_domain::ValidationErrors;
-use evalora_domain::api::{ErrorBody, LiveSession, RefreshRequest, TokenResponse, TurnRequest};
+use evalora_domain::api::{
+    ErrorBody, GenerateRequest, InterviewInput, LiveSession, RefreshRequest, TokenResponse, TurnRequest,
+};
 use futures::StreamExt;
 use futures::lock::Mutex;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -13,8 +15,11 @@ use reqwest::{Client, Method, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::js;
+
+const JSON_LINES: &str = "application/x-ndjson";
 
 /// Why a request failed, in words that can be shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +41,10 @@ impl Failure {
     fn offline() -> Self {
         let message = "Evalora's server can't be reached. Check your connection and try again.";
         Self { code: "offline".into(), ..Self::new(message) }
+    }
+
+    fn outdated() -> Self {
+        Self::new("The server sent an answer this version of the app can't read. Update the app.")
     }
 }
 
@@ -192,28 +201,30 @@ impl Api {
         turn: &TurnRequest,
         mut on_words: impl FnMut(&str),
     ) -> Outcome<LiveSession> {
-        let body = Body::json(turn);
         let response =
-            self.send(Method::POST, "/live/turns", body, Some(token), "application/x-ndjson").await?;
-        let mut stream = response.bytes_stream();
-        let mut buffer = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            buffer.extend_from_slice(&chunk.map_err(|_| Failure::offline())?);
-            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = buffer.drain(..=end).collect();
-                let Ok(mut line) = serde_json::from_slice::<Value>(&line) else { continue };
-                if let Some(words) = line["delta"].as_str() {
-                    on_words(words);
-                } else if line.get("error").is_some() {
-                    let error =
-                        serde_json::from_value::<ErrorBody>(line).map_err(|_| Failure::offline())?.error;
-                    return Err(Failure { code: error.code, message: error.message, fields: error.fields });
-                } else if let Ok(session) = serde_json::from_value(line["session"].take()) {
-                    return Ok(session);
-                }
+            self.send(Method::POST, "/live/turns", Body::json(turn), Some(token), JSON_LINES).await?;
+        last_line(response, "session", |line| on_words(line["delta"].as_str().unwrap_or_default())).await
+    }
+
+    /// Drafts an interview. `on_text` gets all the text the AI has written so far.
+    pub async fn stream_draft(
+        self,
+        organization: Uuid,
+        request: &GenerateRequest,
+        mut on_text: impl FnMut(&str),
+    ) -> Outcome<InterviewInput> {
+        let path = format!("/orgs/{organization}/interviews/generate");
+        let response = self.send_signed(Method::POST, &path, Body::json(request), JSON_LINES).await?;
+        let mut text = String::new();
+        last_line(response, "interview", |line| {
+            // The AI may start over, and then what it wrote before counts no more.
+            if line["again"] == true {
+                text.clear();
             }
-        }
-        Err(Failure::offline())
+            text.push_str(line["delta"].as_str().unwrap_or_default());
+            on_text(&text);
+        })
+        .await
     }
 
     /// Points the app at a server. Sign-ins stay with the server they belong to.
@@ -278,6 +289,33 @@ impl Api {
     }
 }
 
+/// Reads one JSON value per line until the one that holds `field` or an error.
+async fn last_line<T: DeserializeOwned>(
+    response: Response,
+    field: &str,
+    mut on_line: impl FnMut(&Value),
+) -> Outcome<T> {
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        buffer.extend_from_slice(&chunk.map_err(|_| Failure::offline())?);
+        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            // Empty lines only keep the connection open.
+            let Ok(mut line) = serde_json::from_slice::<Value>(&line) else { continue };
+            if line.get("error").is_some() {
+                let ErrorBody { error } = serde_json::from_value(line).map_err(|_| Failure::offline())?;
+                return Err(Failure { code: error.code, message: error.message, fields: error.fields });
+            }
+            match line.get_mut(field) {
+                Some(value) => return serde_json::from_value(value.take()).map_err(|_| Failure::outdated()),
+                None => on_line(&line),
+            }
+        }
+    }
+    Err(Failure::offline())
+}
+
 fn refresh_key(server: &str) -> String {
     format!("refresh.{server}")
 }
@@ -313,9 +351,7 @@ async fn read<T: DeserializeOwned>(response: Response) -> Outcome<T> {
     let text = response.text().await.map_err(|_| Failure::offline())?;
     // Empty answers read as `()`.
     let text = if text.is_empty() { "null" } else { &text };
-    serde_json::from_str(text).map_err(|_| {
-        Failure::new("The server sent an answer this version of the app can't read. Update the app.")
-    })
+    serde_json::from_str(text).map_err(|_| Failure::outdated())
 }
 
 /// Until a link or a person names a server.

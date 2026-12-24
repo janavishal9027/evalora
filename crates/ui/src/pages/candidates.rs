@@ -17,7 +17,7 @@ use crate::components::{
 use crate::route::Route;
 use crate::state::{use_action, use_app, use_fetch};
 
-const SHEETS: &str = ".csv,.xlsx,.xls,.ods,text/csv";
+pub const SHEETS: &str = ".csv,.xlsx,.xls,.ods,text/csv";
 
 #[component]
 pub fn Candidates() -> Element {
@@ -183,7 +183,7 @@ fn NewCandidate(onclose: EventHandler<()>, onadd: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn CandidateForm(person: Signal<CandidateInput>, errors: evalora_domain::ValidationErrors) -> Element {
+pub fn CandidateForm(person: Signal<CandidateInput>, errors: evalora_domain::ValidationErrors) -> Element {
     let mut person = person;
     let value = person();
     let error = |name: &str| errors.get(name).cloned();
@@ -297,12 +297,12 @@ fn Person(candidate: Candidate, onchange: EventHandler<Candidate>, onreload: Eve
             }
             Card { title: "Invitations",
                 if candidate.invitations.is_empty() {
-                    p { class: "text-soft", "Not invited yet. Open an interview's Candidates tab to invite them." }
+                    p { class: "text-soft", "Not invited yet. Open an interview's Sessions tab to add them." }
                 }
                 ul { class: "divide-y divide-line",
                     for invitation in candidate.invitations.clone() {
                         li { key: "{invitation.id}", class: "py-3",
-                            InvitationRow { invitation, may_manage, by_interview: true, onchange: move |()| onreload.call(()) }
+                            InvitationRow { invitation, may_manage, onchange: move |()| onreload.call(()) }
                         }
                     }
                 }

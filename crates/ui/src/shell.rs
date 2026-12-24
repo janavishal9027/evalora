@@ -109,7 +109,7 @@ fn Sidebar(name: String, email: String) -> Element {
         (Route::Dashboard {}, Icon::Dashboard),
         (Route::Interviews {}, Icon::Interviews),
         (Route::sessions(), Icon::Sessions),
-        (Route::Practices {}, Icon::Practice),
+        (Route::Practices {}, Icon::Brain),
         (Route::Questions {}, Icon::Question),
         (Route::AnswerBank {}, Icon::Bank),
     ];

@@ -2,6 +2,7 @@
 
 mod api;
 mod components;
+mod csv;
 mod js;
 mod links;
 mod pages;

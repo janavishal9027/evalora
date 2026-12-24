@@ -116,6 +116,45 @@
       placeholder:text-soft/70 hover:border-line-strong focus:border-accent focus:outline-none
       aria-invalid:border-danger disabled:opacity-60;
   }
+  /* The list of a select, drawn like the menus. Web views that can't do this show the system's. */
+  @supports (appearance: base-select) {
+    select.control, select.control::picker(select) { appearance: base-select; }
+    select.control { @apply flex items-center gap-2 overflow-hidden whitespace-nowrap; }
+    select.control:open { @apply border-accent; }
+    select.control::picker-icon {
+      content: "";
+      @apply ml-auto size-4 shrink-0 bg-soft transition-transform;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    select.control::picker(select) { @apply my-1 max-h-80 rounded-lg border border-line bg-surface p-1 text-ink shadow-float; }
+    select.control option { @apply flex items-center gap-2 rounded-md px-2 py-1.5; }
+    select.control option:is(:hover, :focus-visible) { @apply bg-raised outline-none; }
+    select.control option:checked { @apply bg-tint; }
+    select.control option::checkmark {
+      content: "";
+      @apply size-4 shrink-0 bg-ink;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+  }
+  /* A tinted badge in the colour of `--kind`, mixed so that it stays readable in both themes. */
+  .kind {
+    color: color-mix(in oklab, var(--kind) 45%, var(--ink));
+    background: color-mix(in oklab, var(--kind) 16%, transparent);
+    border-color: color-mix(in oklab, var(--kind) 55%, transparent);
+  }
+  /* The one button that starts the AI, with a rainbow edge while it can be pressed. */
+  .magic {
+    @apply inline-flex h-10 w-full items-center justify-center gap-3 rounded-md border border-transparent
+      bg-accent font-medium text-on-accent transition-opacity select-none disabled:opacity-50;
+  }
+  .magic:enabled {
+    color: var(--canvas);
+    background: linear-gradient(var(--ink), var(--ink)) padding-box,
+      linear-gradient(90deg, #f43f5e, #f59e0b, #22c55e, #3b82f6, #8b5cf6) border-box;
+  }
+  .magic:enabled:hover { opacity: 0.92; }
+  /* The text under a highlighted prompt, and the field that is typed in, must break at the same places. */
+  .prompt-text { @apply px-3 pt-2 pb-12 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]; }
   .prose-text { @apply leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]; }
 }
 

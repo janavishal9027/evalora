@@ -19,22 +19,39 @@ use crate::state::{use_action, use_app, use_fetch};
 
 #[component]
 pub fn Practices() -> Element {
-    let app = use_app();
     let mut starting = use_signal(|| false);
-    let mut deleting = use_signal(|| None::<Uuid>);
-    let action = use_action();
-    let offset = use_signal(|| 0_i64);
-    let page = use_fetch::<Page<PracticeSummary>>(move || {
-        with_query("/practice-sessions", &[("limit", &PAGE.to_string()), ("offset", &offset().to_string())])
-    });
     rsx! {
         PageHeader { title: "Practices", text: "Rehearse any interview with an AI coach. Only you see your practice.",
             Button { icon: Icon::Play, onclick: move |_| starting.set(true), "Start practice" }
         }
+        PracticeList { interview: None, onstart: move |()| starting.set(true) }
+        if starting() {
+            StartDialog { onclose: move |()| starting.set(false) }
+        }
+    }
+}
+
+/// Your own practice, of one interview or of all.
+#[component]
+pub fn PracticeList(#[props(!optional)] interview: Option<Uuid>, onstart: EventHandler<()>) -> Element {
+    let app = use_app();
+    let mut deleting = use_signal(|| None::<Uuid>);
+    let action = use_action();
+    let offset = use_signal(|| 0_i64);
+    let page = use_fetch::<Page<PracticeSummary>>(move || {
+        let interview = interview.map(|id| id.to_string()).unwrap_or_default();
+        let (limit, offset) = (PAGE.to_string(), offset().to_string());
+        with_query(
+            "/practice-sessions",
+            &[("interview_id", &interview), ("limit", &limit), ("offset", &offset)],
+        )
+    });
+    let start = if interview.is_some() { "Practice interview" } else { "Start practice" };
+    rsx! {
         {page.view(move |list| rsx! {
             if list.items.is_empty() {
-                Empty { icon: Icon::Practice, title: "No practice yet", text: "Pick an interview, answer by voice or text, and get feedback after every answer.",
-                    Button { icon: Icon::Play, onclick: move |_| starting.set(true), "Start practice" }
+                Empty { icon: Icon::Brain, title: "No practice yet", text: "Answer by voice or text, and get feedback after every answer. Only you see your practice.",
+                    Button { icon: Icon::Play, onclick: move |_| onstart.call(()), "{start}" }
                 }
             } else {
                 Card {
@@ -58,9 +75,6 @@ pub fn Practices() -> Element {
             }
             Pager { offset, total: list.total }
         })}
-        if starting() {
-            StartDialog { onclose: move |()| starting.set(false) }
-        }
         if let Some(id) = deleting() {
             Confirm {
                 title: "Delete this practice?",
@@ -81,49 +95,31 @@ pub fn Practices() -> Element {
 }
 
 #[component]
-fn StartDialog(onclose: EventHandler<()>) -> Element {
+pub fn StartDialog(
+    /// The interview to practise, with its title. Without it, there is a list to choose from.
+    #[props(default)]
+    interview: Option<(Uuid, String)>,
+    onclose: EventHandler<()>,
+) -> Element {
     let app = use_app();
     let navigator = use_navigator();
     let action = use_action();
     let reading = use_action();
-    let mut search = use_signal(String::new);
     let mut form = use_signal(|| StartPractice {
-        interview_id: Uuid::nil(),
+        interview_id: interview.as_ref().map(|(id, _)| *id).unwrap_or_default(),
         channel: Channel::Chat,
         company: String::new(),
         job_description: String::new(),
         resume_text: String::new(),
     });
-    let interviews = use_fetch::<Page<InterviewSummary>>(move || {
-        with_query(&format!("/orgs/{}/interviews", app.org()), &[("search", &search.read()), ("limit", "50")])
-    });
     let value = form();
     rsx! {
         Dialog { title: "Start practice", wide: true, onclose,
             div { class: "grid gap-5",
-                div {
-                    p { class: "mb-2 font-medium", "Interview" }
-                    SearchBox { placeholder: "Search interviews", onsearch: move |text| search.set(text) }
-                    div { class: "mt-2 h-48 overflow-y-auto rounded-md border border-line p-1", role: "radiogroup", "aria-label": "Interview",
-                        {interviews.view(move |list| rsx! {
-                            if list.items.is_empty() {
-                                p { class: "py-8 text-center text-soft", "Create an interview first, from a template for example." }
-                            }
-                            for interview in list.items {
-                                button {
-                                    key: "{interview.id}",
-                                    r#type: "button",
-                                    role: "radio",
-                                    "aria-checked": form.read().interview_id == interview.id,
-                                    disabled: interview.questions == 0,
-                                    class: "flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-raised disabled:opacity-50 aria-checked:bg-tint aria-checked:text-accent",
-                                    onclick: move |_| form.write().interview_id = interview.id,
-                                    span { class: "truncate", "{interview.title}" }
-                                    span { class: "text-xs text-soft", "{interview.questions} questions" }
-                                }
-                            }
-                        })}
-                    }
+                if let Some((_, title)) = interview {
+                    p { class: "font-medium", "{title}" }
+                } else {
+                    InterviewPicker { chosen: value.interview_id, onchoose: move |id| form.write().interview_id = id }
                 }
                 div {
                     p { class: "mb-2 font-medium", "Answer by" }
@@ -180,6 +176,41 @@ fn StartDialog(onclose: EventHandler<()>) -> Element {
                         "Start"
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn InterviewPicker(chosen: Uuid, onchoose: EventHandler<Uuid>) -> Element {
+    let app = use_app();
+    let mut search = use_signal(String::new);
+    let interviews = use_fetch::<Page<InterviewSummary>>(move || {
+        with_query(&format!("/orgs/{}/interviews", app.org()), &[("search", &search.read()), ("limit", "50")])
+    });
+    rsx! {
+        div {
+            p { class: "mb-2 font-medium", "Interview" }
+            SearchBox { placeholder: "Search interviews", onsearch: move |text| search.set(text) }
+            div { class: "mt-2 h-48 overflow-y-auto rounded-md border border-line p-1", role: "radiogroup", "aria-label": "Interview",
+                {interviews.view(move |list| rsx! {
+                    if list.items.is_empty() {
+                        p { class: "py-8 text-center text-soft", "Create an interview first, from a template for example." }
+                    }
+                    for interview in list.items {
+                        button {
+                            key: "{interview.id}",
+                            r#type: "button",
+                            role: "radio",
+                            "aria-checked": chosen == interview.id,
+                            disabled: interview.questions == 0,
+                            class: "flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-raised disabled:opacity-50 aria-checked:bg-tint aria-checked:text-accent",
+                            onclick: move |_| onchoose.call(interview.id),
+                            span { class: "truncate", "{interview.title}" }
+                            span { class: "text-xs text-soft", "{interview.questions} questions" }
+                        }
+                    }
+                })}
             }
         }
     }

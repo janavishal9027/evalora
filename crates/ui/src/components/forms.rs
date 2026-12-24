@@ -103,20 +103,26 @@ pub fn Select(
     #[props(default)] error: Option<String>,
     #[props(default)] disabled: bool,
     #[props(default)] name: Option<String>,
+    #[props(default)] icon: Option<Icon>,
 ) -> Element {
     let id = use_id();
     rsx! {
         Field { id: id.clone(), label, hint, error: error.clone(),
-            select {
-                id: "{id}",
-                class: "control",
-                disabled,
-                "aria-label": name,
-                "aria-invalid": error.is_some(),
-                "aria-describedby": "{id}-note",
-                onchange: move |event| onchange.call(event.value()),
-                for (option , text) in options {
-                    option { key: "{option}", value: "{option}", selected: option == value, "{text}" }
+            div { class: "relative",
+                if let Some(icon) = icon {
+                    span { class: "pointer-events-none absolute inset-y-0 left-3 flex items-center text-soft", Glyph { icon } }
+                }
+                select {
+                    id: "{id}",
+                    class: if icon.is_some() { "control pl-9" } else { "control" },
+                    disabled,
+                    "aria-label": name,
+                    "aria-invalid": error.is_some(),
+                    "aria-describedby": "{id}-note",
+                    onchange: move |event| onchange.call(event.value()),
+                    for (option , text) in options {
+                        option { key: "{option}", value: "{option}", selected: option == value, "{text}" }
+                    }
                 }
             }
         }
@@ -190,20 +196,20 @@ pub fn Switch(
                 Glyph { icon, class: "text-soft" }
             }
             div { class: "min-w-0 flex-1",
-                p { id: "{id}", class: "font-medium", "{label}" }
+                label { r#for: "{id}", class: "font-medium", "{label}" }
                 if !text.is_empty() {
                     p { class: "text-xs text-soft", "{text}" }
                 }
             }
             button {
+                id: "{id}",
                 r#type: "button",
                 role: "switch",
                 "aria-checked": on,
-                "aria-labelledby": "{id}",
                 disabled,
                 class: "h-6 w-11 shrink-0 rounded-full bg-line-strong p-0.5 transition-colors disabled:opacity-50 aria-checked:bg-accent",
                 onclick: move |_| onchange.call(!on),
-                span { class: if on { "block size-5 translate-x-5 rounded-full bg-white shadow transition-transform" } else { "block size-5 rounded-full bg-white shadow transition-transform" } }
+                span { class: if on { "block size-5 translate-x-5 rounded-full bg-canvas shadow transition-transform" } else { "block size-5 rounded-full bg-canvas shadow transition-transform" } }
             }
         }
     }
@@ -325,19 +331,54 @@ pub fn TagInput(
     }
 }
 
+/// A period up to now, in days. No value means all time.
+#[component]
+pub fn DaysFilter(value: Signal<Option<i32>>, #[props(default)] onchange: EventHandler<()>) -> Element {
+    let mut value = value;
+    let mut options = vec![(String::new(), "All Time".to_owned())];
+    options.extend([1, 3, 7, 14, 30, 90].map(|days: i32| {
+        (days.to_string(), if days == 1 { "Past 1 day".into() } else { format!("Past {days} days") })
+    }));
+    rsx! {
+        div { class: "w-40",
+            Select {
+                name: "Time",
+                icon: Icon::Calendar,
+                options,
+                value: value().map(|days| days.to_string()).unwrap_or_default(),
+                onchange: move |text: String| {
+                    value.set(text.parse().ok());
+                    onchange.call(());
+                },
+            }
+        }
+    }
+}
+
 /// A styled button that opens the system's file picker.
 #[component]
 pub fn FilePicker(
     label: String,
     accept: String,
     #[props(default)] busy: bool,
+    /// Takes several files at once and reports them one by one.
+    #[props(default)]
+    multiple: bool,
+    /// Looks like the other items of a menu.
+    #[props(default)]
+    in_menu: bool,
     onfile: EventHandler<(String, Vec<u8>)>,
 ) -> Element {
     let id = use_id();
+    let look = if in_menu {
+        "flex w-full px-2.5 py-1.5"
+    } else {
+        "inline-flex h-9 justify-center border border-line bg-surface px-4 font-medium hover:border-line-strong"
+    };
     rsx! {
         label {
             r#for: "{id}",
-            class: "inline-flex h-9 items-center justify-center gap-2 rounded-md border border-line bg-surface px-4 font-medium transition-colors hover:border-line-strong hover:bg-raised focus-within:outline-2 focus-within:outline-accent",
+            class: "items-center gap-2 rounded-md transition-colors hover:bg-raised focus-within:outline-2 focus-within:outline-accent {look}",
             if busy {
                 super::Spinner {}
             } else {
@@ -349,6 +390,7 @@ pub fn FilePicker(
                 r#type: "file",
                 class: "sr-only",
                 accept: "{accept}",
+                multiple,
                 disabled: busy,
                 onchange: move |event| {
                     spawn(async move {

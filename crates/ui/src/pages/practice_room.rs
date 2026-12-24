@@ -80,7 +80,7 @@ fn Room(practice: Fetch<PracticeDetail>, detail: PracticeDetail) -> Element {
                     if detail.coaching_available {
                         Badge { icon: Icon::Sparkles, "AI coach" }
                     }
-                    Badge { icon: Icon::Practice, "Average {score_text(detail.summary.average_score)}" }
+                    Badge { icon: Icon::Target, "Average {score_text(detail.summary.average_score)}" }
                     if !detail.summary.is_complete {
                         Button {
                             look: Look::Secondary,

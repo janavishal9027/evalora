@@ -16,6 +16,8 @@ pub enum Look {
     Secondary,
     Quiet,
     Danger,
+    /// The accent colour as a border, for the second most important action.
+    Outline,
 }
 
 impl Look {
@@ -26,6 +28,7 @@ impl Look {
                 "border border-line bg-surface text-ink hover:border-line-strong hover:bg-raised"
             }
             Self::Quiet => "text-soft hover:bg-raised hover:text-ink",
+            Self::Outline => "border border-accent text-accent hover:bg-tint",
             Self::Danger => "border border-danger/40 bg-danger-tint text-danger hover:border-danger",
         }
     }
@@ -136,8 +139,26 @@ pub fn Card(
     }
 }
 
+/// The heading of a part of a card or page, usually with a number.
 #[component]
-pub fn PageHeader(title: String, #[props(default)] text: String, children: Element) -> Element {
+pub fn SectionTitle(icon: Icon, children: Element) -> Element {
+    rsx! {
+        h3 { class: "mb-3 flex items-center gap-1.5 font-sans font-medium tracking-normal",
+            Glyph { icon }
+            {children}
+        }
+    }
+}
+
+#[component]
+pub fn PageHeader(
+    title: String,
+    #[props(default)] text: String,
+    /// Shown under the title.
+    #[props(default = VNode::empty())]
+    badges: Element,
+    children: Element,
+) -> Element {
     rsx! {
         document::Title { "{title} · Evalora" }
         header { class: "mb-6 flex flex-wrap items-start justify-between gap-4",
@@ -146,6 +167,7 @@ pub fn PageHeader(title: String, #[props(default)] text: String, children: Eleme
                 if !text.is_empty() {
                     p { class: "mt-1 max-w-2xl text-soft", "{text}" }
                 }
+                div { class: "mt-2 flex flex-wrap gap-1.5 empty:hidden", {badges} }
             }
             div { class: "no-print flex flex-wrap items-center gap-2", {children} }
         }
@@ -178,6 +200,10 @@ pub enum Shade {
     Good,
     Warn,
     Bad,
+    /// Only a border, for facts that need no emphasis.
+    Outline,
+    /// Filled with the accent colour, for what is switched on.
+    Solid,
 }
 
 #[component]
@@ -192,6 +218,8 @@ pub fn Badge(
         Shade::Good => "border-good/30 bg-good-tint text-good",
         Shade::Warn => "border-warn/30 bg-warn-tint text-warn",
         Shade::Bad => "border-danger/30 bg-danger-tint text-danger",
+        Shade::Outline => "border-line text-ink",
+        Shade::Solid => "border-accent bg-accent text-on-accent",
     };
     rsx! {
         span { class: "inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap {class}",
@@ -320,6 +348,7 @@ pub fn Notice(
         Shade::Good => ("border-good/30 bg-good-tint", Icon::Check),
         Shade::Warn => ("border-warn/30 bg-warn-tint", Icon::Alert),
         Shade::Bad => ("border-danger/40 bg-danger-tint", Icon::Alert),
+        Shade::Outline | Shade::Solid => ("border-line", Icon::Info),
     };
     rsx! {
         div {
@@ -367,16 +396,24 @@ pub const fn tab(id: &'static str, label: &'static str, icon: Icon) -> Tab {
 }
 
 #[component]
-pub fn Tabs(tabs: Vec<Tab>, selected: String, onselect: EventHandler<&'static str>) -> Element {
+pub fn Tabs(
+    tabs: Vec<Tab>,
+    selected: String,
+    onselect: EventHandler<&'static str>,
+    /// Shares the whole width between the tabs.
+    #[props(default)]
+    wide: bool,
+) -> Element {
+    let (all, each) = if wide { ("w-full", "flex-1 justify-center") } else { ("w-fit", "") };
     rsx! {
-        div { class: "no-print mb-6 flex max-w-full gap-1 overflow-x-auto rounded-lg bg-raised p-1 w-fit", role: "tablist",
+        div { class: "no-print mb-6 flex max-w-full gap-1 overflow-x-auto rounded-lg bg-raised p-1 [scrollbar-width:none] {all}", role: "tablist",
             for tab in tabs {
                 button {
                     key: "{tab.id}",
                     r#type: "button",
                     role: "tab",
                     "aria-selected": tab.id == selected,
-                    class: "inline-flex h-8 items-center gap-2 rounded-md px-3 font-medium whitespace-nowrap text-soft transition-colors hover:text-ink aria-selected:bg-surface aria-selected:text-ink aria-selected:shadow-sm",
+                    class: "inline-flex h-8 items-center gap-2 rounded-md px-3 font-medium whitespace-nowrap text-soft transition-colors hover:text-ink aria-selected:bg-surface aria-selected:text-ink aria-selected:shadow-sm {each}",
                     onclick: move |_| onselect.call(tab.id),
                     Glyph { icon: tab.icon }
                     "{tab.label}"
