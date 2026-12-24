@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::interviews::channel_icon;
 use crate::api::Body;
 use crate::components::{
-    Avatar, Badge, BoardImage, Button, Card, CodeBlock, Confirm, Empty, Glyph, Icon, Look, Notice,
+    Avatar, Badge, BoardImage, Button, Card, CodeBlock, Confirm, Empty, Fresh, Glyph, Icon, Look, Notice,
     PageHeader, Pick, Problem, ScoreRing, Shade, Shaded, TextArea, count, date_time, duration, use_id,
 };
 use crate::js;
@@ -41,7 +41,7 @@ pub fn SessionPage(id: ReadSignal<Uuid>) -> Element {
             }
         }
     });
-    session.view(move |detail| rsx! { Detail { key: "{detail.summary.id}", detail, session } })
+    session.view(move |detail| rsx! { Fresh { on: "{detail.summary.id}", Detail { detail, session } } })
 }
 
 #[component]
@@ -58,7 +58,10 @@ fn Detail(detail: SessionDetail, session: Fetch<SessionDetail>) -> Element {
     let score = detail.report.as_ref().and_then(|report| report.overall_score);
     rsx! {
         PageHeader { title: summary.participant_name.clone(), text: summary.interview_title.clone(),
-            Button { look: Look::Secondary, icon: Icon::Print, onclick: move |_| js::tell("print", ()), "Print or save as PDF" }
+            // Web views on phones can't print.
+            if cfg!(windows) {
+                Button { look: Look::Secondary, icon: Icon::Print, onclick: move |_| js::tell("print", ()), "Print or save as PDF" }
+            }
             if may_manage {
                 Button { look: Look::Secondary, icon: Icon::Trash, label: "Delete session", onclick: move |_| deleting.set(true) }
             }
@@ -408,7 +411,7 @@ pub fn Transcript(messages: Vec<Message>, candidate: String) -> Element {
 #[component]
 fn Events(events: Vec<SessionEvent>) -> Element {
     rsx! {
-        Card { title: "Integrity events", text: "What the browser reported. A person can leave the page for harmless reasons, and a browser can't see everything, so treat these as questions to ask.",
+        Card { title: "Integrity events", text: "What the candidate's app reported. A person can leave the app for harmless reasons, and it can't see everything, so treat these as questions to ask.",
             ul { class: "divide-y divide-line",
                 for (index , event) in events.into_iter().enumerate() {
                     li { key: "{index}", class: "flex flex-wrap justify-between gap-2 py-2",

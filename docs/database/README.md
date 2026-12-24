@@ -54,6 +54,8 @@ erDiagram
 - **Secrets**: tokens and API keys are stored as SHA-256 hashes of high-entropy random values. Values that must be read back (provider keys, invitation links) are encrypted with AES-256-GCM.
 - **Deleting a user** removes their practice history, answers and credentials, but keeps organization records they created.
 
+- **One-time tokens** (`one_time_tokens`) serve three purposes: confirming an email address, resetting a password, and `app_sign_in`, the code that carries a Google or GitHub sign-in from the browser to the app.
+
 ## Invitation statuses
 
 | Status | Set when |

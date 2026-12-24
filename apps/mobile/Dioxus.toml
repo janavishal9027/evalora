@@ -1,26 +1,30 @@
 [application]
 name = "Evalora"
+android_manifest = "android/AndroidManifest.xml"
+android_main_activity = "android/MainActivity.kt"
 
 [bundle]
 identifier = "io.github.janavishal9027.evalora"
 publisher = "Evalora"
 short_description = "AI-powered interview platform"
 
+# iOS only, like `deep_links`. Android has its own manifest.
 [permissions]
 camera = { description = "Shows your camera during a video interview" }
 microphone = { description = "Lets you answer out loud" }
 
+[deep_links]
+schemes = ["evalora"]
+
 [android]
-min_sdk = 28
+# Android 10, the first version where an app can save to Downloads without
+# access to all files.
+min_sdk = 29
 
-# The web view asks for this together with the microphone. Without it, Android
-# refuses both.
-[android.permissions]
-"android.permission.MODIFY_AUDIO_SETTINGS" = { description = "Plays the interviewer's voice while the microphone is on" }
+[ios]
+# The first version with every CSS feature that the interface uses.
+deployment_target = "16.4"
 
-# Phones without a camera or microphone can still use chat interviews.
-[android.raw]
-manifest = """
-<uses-feature android:name="android.hardware.camera" android:required="false" />
-<uses-feature android:name="android.hardware.microphone" android:required="false" />
-"""
+[ios.plist]
+# Evalora uses only the usual encryption for connections, which needs no papers.
+ITSAppUsesNonExemptEncryption = false

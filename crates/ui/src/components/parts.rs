@@ -459,6 +459,18 @@ pub fn duration(seconds: i64) -> String {
     }
 }
 
+/// Starts its content again, with nothing kept from before, when `on` changes: another person,
+/// question or link. Dioxus compares keys only between the items of a list, so a key on a single
+/// component would keep the old one's text and data.
+#[component]
+pub fn Fresh(on: String, children: Element) -> Element {
+    rsx! {
+        for on in [on] {
+            Fragment { key: "{on}", {children.clone()} }
+        }
+    }
+}
+
 pub fn date(time: DateTime<Utc>) -> String {
     time.with_timezone(&Local).format("%b %-d, %Y").to_string()
 }
@@ -470,6 +482,48 @@ pub fn date_time(time: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Renders twice for one subject and once for the next. Returns what was shown each time.
+    fn shown(app: fn() -> Element) -> Vec<usize> {
+        SHOWN.take();
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        for _ in 0..2 {
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+        SHOWN.take()
+    }
+
+    thread_local! {
+        static SHOWN: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[component]
+    fn Kept(render: usize) -> Element {
+        let first = use_hook(|| render);
+        SHOWN.with_borrow_mut(|shown| shown.push(first));
+        rsx! {}
+    }
+
+    #[test]
+    fn a_changed_subject_starts_the_content_again() {
+        fn fresh() -> Element {
+            let render = dioxus::core::generation();
+            rsx! { Fresh { on: "{render / 2}", Kept { render } } }
+        }
+        assert_eq!(shown(fresh), [0, 0, 2]);
+    }
+
+    /// The reason for `Fresh`. If this fails, Dioxus has changed and `Fresh` may not be needed.
+    #[test]
+    fn a_key_alone_keeps_the_old_content() {
+        fn keyed() -> Element {
+            let render = dioxus::core::generation();
+            rsx! { Kept { key: "{render / 2}", render } }
+        }
+        assert_eq!(shown(keyed), [0, 0, 0]);
+    }
 
     #[test]
     fn text_forms() {

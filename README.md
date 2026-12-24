@@ -25,11 +25,11 @@ You host it yourself and connect your own AI provider. There are no plans, credi
 - **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
 - **Integrity signals** such as leaving the page or pasting. Candidates agree to them first, and they are shown as signals, not as proof of cheating.
 
-The same application runs in the browser, on Windows and on Android. The Android version builds, but has not been tried on a device yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
+Evalora runs as an app on **Windows, Android and iOS**, for hiring teams and candidates alike. There is no web version: a link from an email opens a small page that starts the app or says where to get it. The phone apps have not been tried on a real device yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
 
-## Start with Docker
+## Start the server with Docker
 
-You need Docker with Compose.
+The apps need a server, which you host. You need Docker with Compose.
 
 ```sh
 git clone https://github.com/janavishal9027/evalora.git
@@ -43,9 +43,19 @@ Fill in `JWT_SECRET`, `ENCRYPTION_KEY` and `POSTGRES_PASSWORD` in `.env`. The co
 docker compose up --build --detach
 ```
 
-Open <http://localhost:8080>, create an account, and add an AI provider under **Project Settings → AI providers**.
+The server now listens on `http://localhost:8080`.
 
-To run it without Docker, or to change the code, see [Development](docs/development.md).
+## Get the app
+
+| Platform | How |
+|---|---|
+| Windows 10 and 11 | Build the installer as [Deployment](docs/deployment/README.md#windows) describes, or download `evalora-windows` from a run on the [Actions page](https://github.com/janavishal9027/evalora/actions) |
+| Android 10 and newer | Build it, or download `evalora-android-debug` from the same place, for testing |
+| iOS 16.4 and newer | Build it on a Mac. Apple allows it on an iPhone only when it is [signed with a developer account](docs/deployment/README.md#ios) |
+
+The sign-in page asks for the address of your server. Create an account there, then add an AI provider under **Project Settings → AI providers**.
+
+To run the server without Docker, or to change the code, see [Development](docs/development.md).
 
 ## Documentation
 
@@ -56,7 +66,7 @@ To run it without Docker, or to change the code, see [Development](docs/developm
 | [Database](docs/database/README.md) | Tables and conventions |
 | [API](docs/api/README.md) | Using Evalora from your own programs |
 | [Development](docs/development.md) | Running, testing and changing the code |
-| [Deployment](docs/deployment/README.md) | Running it for others: HTTPS, code sandbox, backups, installers |
+| [Deployment](docs/deployment/README.md) | Running it for others: HTTPS, code sandbox, backups, app installers |
 | [Roadmap](docs/roadmap.md) | What is done, checked and still open |
 
 ## Licence

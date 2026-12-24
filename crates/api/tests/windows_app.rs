@@ -1,27 +1,27 @@
-//! Drives the built web app in a real browser, from registration to a report.
+//! Drives the real Windows app, from registration to a report.
 //!
-//! Needs Chrome or Edge and a build of the web app:
+//! Every "tab" is a program of its own with an empty data folder, steered through
+//! WebView2's debugging port. Windows open on the screen while the tests run.
 //!
 //! ```text
-//! dx build --web --package evalora-web
-//! EVALORA_WEB_DIR=target/dx/evalora-web/debug/web/public cargo test -p evalora-api --test browser -- --ignored
+//! dx build --desktop --package evalora-desktop
+//! EVALORA_APP=target/dx/evalora/debug/windows/app/evalora.exe cargo test -p evalora-api --test windows_app -- --ignored
 //! ```
 //!
 //! Set `EVALORA_SHOTS` to a folder to keep a picture of every screen.
+#![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
 use std::f32::consts::TAU;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
-use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EnableParams as FetchEnable, EventRequestPaused, RequestPattern,
-};
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     InsertTextParams, MouseButton,
@@ -31,10 +31,12 @@ use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::cdp::js_protocol::runtime::EventExceptionThrown;
 use chromiumoxide::layout::Point;
 use chromiumoxide::page::{Page, ScreenshotParams};
+use evalora_api::Credentials;
 use futures::StreamExt;
+use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{App, question};
+use support::{App, question, sign_in_provider};
 
 /// Finds what a person would point at: by its visible or spoken name.
 const FIND: &str = r#"
@@ -54,17 +56,103 @@ window.__find = (kind, name) => {
 };
 true"#;
 
+/// One running program and the page in its window.
 struct Tab {
     page: Page,
     problems: Arc<Mutex<Vec<String>>>,
     shots: Option<PathBuf>,
+    folder: PathBuf,
+    program: Child,
+    _browser: Browser,
+}
+
+/// Lets the tests control the app's web view, and gives it a camera and microphone.
+fn switches(arguments: &[&str]) -> String {
+    let switches = [
+        "--remote-debugging-port=0",
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
+        "--mute-audio",
+        "--lang=en-US",
+        // Windows of other tests may cover this one.
+        "--disable-backgrounding-occluded-windows",
+    ];
+    [switches.as_slice(), arguments].concat().join(" ")
+}
+
+/// The app with its own data folder, so programs don't share a sign-in or a window.
+fn program(folder: &Path, arguments: &[&str]) -> Command {
+    let app = PathBuf::from(std::env::var("EVALORA_APP").expect("EVALORA_APP is not set"));
+    let mut command = Command::new(std::env::current_dir().unwrap().join("../..").join(app));
+    command.env("LOCALAPPDATA", folder).env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", switches(arguments));
+    // With this, which `cargo test` sets, the app looks for its files in the source folder.
+    command.env_remove("CARGO_MANIFEST_DIR");
+    command
+}
+
+/// One app at a time reads its switches from the policy below.
+static POLICY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// WebView2 ignores the variable in `program` when the app runs as administrator, as everything
+/// does on GitHub's machines. It still follows this policy, which counts for the whole computer,
+/// so only CI asks for it.
+fn set_policy(arguments: &[&str]) {
+    let key = r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments";
+    let switches = switches(arguments);
+    assert!(switches.len() < 260, "WebView2 ignores a longer policy: {switches}");
+    let add = ["add", key, "/v", "evalora.exe", "/t", "REG_SZ", "/d", &switches, "/f"];
+    let output = Command::new("reg").args(add).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 impl Tab {
-    async fn open(browser: &Browser, url: &str) -> Self {
-        let page = browser.new_page("about:blank").await.unwrap();
-        page.evaluate_on_new_document(FIND).await.unwrap();
-        page.execute(LogEnable::default()).await.unwrap();
+    /// Starts the app with a link, the way Windows does.
+    async fn open(link: &str) -> Self {
+        Self::open_with(link, &[]).await
+    }
+
+    async fn open_with(link: &str, arguments: &[&str]) -> Self {
+        let folder = std::env::temp_dir().join(format!("evalora-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self::start(folder, link, arguments).await
+    }
+
+    async fn start(folder: PathBuf, link: &str, arguments: &[&str]) -> Self {
+        let marker = folder.join("Evalora/EBWebView/DevToolsActivePort");
+        let _ = std::fs::remove_file(&marker);
+        let reading = POLICY.lock().await;
+        if std::env::var_os("EVALORA_ADMINISTRATOR").is_some() {
+            set_policy(arguments);
+        }
+        let mut program = program(&folder, arguments).arg(link).spawn().unwrap();
+        let start = Instant::now();
+        let address = loop {
+            // The web view writes its port and the path of its socket here.
+            let text = std::fs::read_to_string(&marker).unwrap_or_default();
+            if let Some((port, path)) = text.split_once('\n') {
+                break format!("ws://127.0.0.1:{port}{}", path.trim());
+            }
+            if start.elapsed() > PATIENCE {
+                let ended = program.try_wait().unwrap();
+                let _ = program.kill();
+                let started = marker.parent().is_some_and(Path::exists);
+                panic!("no way to control the app. It ended: {ended:?}. It started a web view: {started}");
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        };
+        drop(reading);
+        let (mut browser, mut handler) = Browser::connect(address).await.unwrap();
+        tokio::spawn(async move { while handler.next().await.is_some() {} });
+        browser.fetch_targets().await.unwrap();
+        let start = Instant::now();
+        let page = loop {
+            if let Some(page) = first_page(&browser).await {
+                break page;
+            }
+            assert!(start.elapsed() < PATIENCE, "the app drew nothing");
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        };
+        page.evaluate(FIND).await.unwrap();
         let problems = Arc::<Mutex<Vec<String>>>::default();
         let mut logged = page.event_listener::<EventEntryAdded>().await.unwrap();
         let mut thrown = page.event_listener::<EventExceptionThrown>().await.unwrap();
@@ -84,14 +172,32 @@ impl Tab {
                 two.lock().unwrap().push(format!("{} {}", details.text, cause.unwrap_or_default()));
             }
         });
+        page.execute(LogEnable::default()).await.unwrap();
         let shots = std::env::var_os("EVALORA_SHOTS").map(PathBuf::from);
-        let tab = Self { page, problems, shots };
-        tab.goto(url).await;
+        let tab = Self { page, problems, shots, folder, program, _browser: browser };
+        tab.size(1440, 900).await;
+        tab.until("the app's fonts", "document.fonts.size > 0 && document.fonts.check('16px Inter')").await;
+        assert_eq!(
+            tab.js("getComputedStyle(document.body).marginTop").await,
+            "0px",
+            "the styles are missing"
+        );
         tab
     }
 
-    async fn goto(&self, url: &str) {
-        self.page.goto(url).await.unwrap();
+    /// Follows a link in the open app. Starting the program again would do the
+    /// same, but bring its window to the front each time.
+    async fn goto(&self, link: &str) {
+        self.js(&format!("dispatchEvent(new CustomEvent('evalora-link', {{ detail: {} }}))", json!(link)))
+            .await;
+    }
+
+    /// Closes the window like a person would, and waits until the program has ended.
+    async fn close(mut self) -> PathBuf {
+        let id = self.program.id().to_string();
+        assert!(Command::new("taskkill").args(["/PID", &id]).output().unwrap().status.success());
+        wait("the app to close", || self.program.try_wait().unwrap()).await;
+        std::mem::take(&mut self.folder)
     }
 
     async fn js(&self, script: &str) -> Value {
@@ -107,11 +213,11 @@ impl Tab {
             if !matches!(value, Value::Null | Value::Bool(false)) {
                 return value;
             }
-            if start.elapsed() > Duration::from_secs(15) {
+            if start.elapsed() > PATIENCE {
                 // The thread is named after the test, so tests keep their own pictures.
                 let thread = std::thread::current();
                 self.shot(&format!("failure-{}", thread.name().unwrap_or("test"))).await;
-                let text = self.js("location.pathname + '\\n' + document.body.innerText").await;
+                let text = self.js("document.body.innerText").await;
                 panic!(
                     "waited for {what}\n{}\n{:?}",
                     text.as_str().unwrap_or_default(),
@@ -131,13 +237,17 @@ impl Tab {
     }
 
     /// Clicks with the mouse, so anything covering the target makes the test fail.
+    /// Waits until the target stands still: the app answers the previous click a
+    /// moment later, and that can move the rest of the page.
     async fn point(&self, kind: &str, name: &str) {
         let script = format!(
-            "(() => {{ const e = __find({}, {}); if (!e || e.disabled) return null;
+            "(async () => {{ const e = __find({}, {}); if (!e || e.disabled) return null;
                e.scrollIntoView({{ block: 'center', behavior: 'instant' }});
-               const r = e.getBoundingClientRect(); const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
-               const top = document.elementFromPoint(x, y);
-               return top && (e.contains(top) || top.contains(e)) ? [x, y] : null; }})()",
+               const middle = () => {{ const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }};
+               const [x, y] = middle();
+               await new Promise((done) => setTimeout(done, 80));
+               const [a, b] = middle(); const top = document.elementFromPoint(a, b);
+               return x === a && y === b && top && (e.contains(top) || top.contains(e)) ? [x, y] : null; }})()",
             json!(kind),
             json!(name)
         );
@@ -154,8 +264,14 @@ impl Tab {
         self.point("field", field).await;
         self.js("document.activeElement.select?.()").await;
         self.page.execute(InsertTextParams::new(text)).await.unwrap();
-        // Typing goes wherever the focus is, so check that it was this field.
-        let script = format!("__find('field', {})?.value === {}", json!(field), json!(text));
+        // Typing goes wherever the focus is, so check that it was this field. The app
+        // writes the value back a moment later, so it also has to stay.
+        let script = format!(
+            "new Promise((done) => {{ const held = () => __find('field', {})?.value === {};
+               if (!held()) return done(false); setTimeout(() => done(held()), 80); }})",
+            json!(field),
+            json!(text)
+        );
         self.until(&format!("the text in {field}"), &script).await;
     }
 
@@ -200,43 +316,45 @@ impl Tab {
 
     fn no_problems(&self) {
         let problems = self.problems.lock().unwrap();
-        // Signed-out visitors have no session to renew, and debug builds look for `dx serve`.
-        let expected = ["/auth/refresh", "/_dioxus"];
-        let real: Vec<_> =
-            problems.iter().filter(|text| !expected.iter().any(|part| text.contains(part))).collect();
-        assert!(real.is_empty(), "{real:#?}");
+        assert!(problems.is_empty(), "{problems:#?}");
     }
 }
 
-async fn start(pool: PgPool) -> (App, Browser) {
-    start_with(pool, &[]).await
+impl Drop for Tab {
+    fn drop(&mut self) {
+        // A failed test must not leave its windows open.
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
 }
 
-async fn start_with(pool: PgPool, arguments: &[&str]) -> (App, Browser) {
-    let folder = PathBuf::from(std::env::var("EVALORA_WEB_DIR").expect("EVALORA_WEB_DIR is not set"));
-    let folder = std::env::current_dir().unwrap().join("../..").join(folder);
-    let app = App::start_with(pool, |config, url| {
-        config.public_url = url.to_owned();
-        config.static_dir = Some(folder);
-    })
-    .await;
-    let profile = std::env::temp_dir().join(format!("evalora-chrome-{}", uuid::Uuid::now_v7()));
-    let config = BrowserConfig::builder()
-        .user_data_dir(profile)
-        .window_size(1440, 900)
-        .viewport(None)
-        .args([
-            "use-fake-device-for-media-stream",
-            "use-fake-ui-for-media-stream",
-            "mute-audio",
-            "lang=en-US",
-        ])
-        .args(arguments.iter().copied())
-        .build()
-        .unwrap();
-    let (browser, mut handler) = Browser::launch(config).await.unwrap();
-    tokio::spawn(async move { while handler.next().await.is_some() {} });
-    (app, browser)
+const PATIENCE: Duration = Duration::from_secs(20);
+
+async fn wait<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(start.elapsed() < PATIENCE, "waited for {what}");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+}
+
+/// The app's page, once it has drawn something.
+async fn first_page(browser: &Browser) -> Option<Page> {
+    for page in browser.pages().await.ok()? {
+        let drawn = page.evaluate("document.querySelector('#main')?.childElementCount > 0").await;
+        if drawn.is_ok_and(|drawn| drawn.value() == Some(&json!(true))) {
+            return Some(page);
+        }
+    }
+    None
+}
+
+/// The server, whose emails link to its real address.
+async fn start(pool: PgPool) -> App {
+    App::start_with(pool, |config, url| config.public_url = url.to_owned()).await
 }
 
 /// Signs in through the form.
@@ -247,46 +365,94 @@ async fn sign_in(tab: &Tab, email: &str) {
     tab.see("Total Interviews").await;
 }
 
-async fn finish(tabs: Vec<Tab>, mut browser: Browser) {
+async fn finish(tabs: Vec<Tab>) {
     for tab in tabs {
         tab.no_problems();
+        let folder = tab.close().await;
+        // The web view may still hold a file for a moment. A leftover does no harm.
+        let _ = std::fs::remove_dir_all(folder);
     }
-    browser.close().await.unwrap();
-    let _ = browser.wait().await;
 }
 
 /// An unstyled form would jump when the styles arrive, and move from under the mouse.
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
-async fn nothing_is_drawn_before_the_styles_arrive(pool: PgPool) {
-    let (app, browser) = start(pool).await;
+#[ignore = "needs the Windows app"]
+async fn starting_again_keeps_the_sign_in_and_the_window(pool: PgPool) {
+    let app = start(pool).await;
     let ana = app.register("Ana").await;
-    let tab = Tab::open(&browser, "about:blank").await;
-    let mut held = tab.page.event_listener::<EventRequestPaused>().await.unwrap();
-    let styles = RequestPattern::builder().url_pattern("*.css").build();
-    tab.page.execute(FetchEnable::builder().pattern(styles).build()).await.unwrap();
-    let page = tab.page.clone();
-    tokio::spawn(async move {
-        while let Some(event) = held.next().await {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            let _ = page.execute(ContinueRequestParams::new(event.request_id.clone())).await;
-        }
-    });
-    tab.goto(&app.url).await;
+    let tab = Tab::open(&app.url).await;
     let drawn = "performance.getEntriesByName('first-contentful-paint')[0]?.startTime";
     let drawn = tab.until("the first drawing", drawn).await.as_f64().unwrap();
     let styled = "performance.getEntriesByType('resource').find((e) => e.name.endsWith('.css'))?.responseEnd";
     let styled = tab.until("the styles", styled).await.as_f64().unwrap();
     assert!(drawn >= styled, "drawn after {drawn} ms, but styled after {styled} ms");
     sign_in(&tab, &ana.email).await;
-    finish(vec![tab], browser).await;
+    tab.no_problems();
+
+    // The next start needs neither the server's address nor the password.
+    let folder = tab.close().await;
+    let tab = Tab::start(folder, "", &[]).await;
+    tab.see("Total Interviews").await;
+
+    // While a window is open, another start only passes its link on.
+    let link = format!("evalora://open?link={}%2Fprofile", app.url.replace(':', "%3A").replace('/', "%2F"));
+    let mut second = program(&tab.folder, &[]).arg(link).spawn().unwrap();
+    assert!(wait("the second start to end", || second.try_wait().unwrap()).await.success());
+    tab.see("Signed-in devices").await;
+    tab.see("Evalora on Windows").await;
+    tab.click("Back").await;
+    tab.see("Total Interviews").await;
+
+    // A link to another server is followed only after a warning.
+    tab.goto("https://elsewhere.example/dashboard").await;
+    tab.see("Open another Evalora server?").await;
+    tab.click("Cancel").await;
+    tab.see("Total Interviews").await;
+    finish(vec![tab]).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
+async fn a_sign_in_in_the_browser_returns_to_the_app(pool: PgPool) {
+    let provider = sign_in_provider().await;
+    let app = App::start_with(pool, |config, url| {
+        config.public_url = url.to_owned();
+        config.github = Some(Credentials { client_id: "id".into(), client_secret: "secret".into() });
+        config.sign_in_hosts.github = format!("{provider}/login");
+        config.sign_in_hosts.github_api = provider;
+    })
+    .await;
+    let tab = Tab::open(&app.url).await;
+    // Keeps the address that the app opens, instead of starting a real browser.
+    tab.js("const view = window.chrome.webview, send = view.postMessage.bind(view);
+         view.postMessage = (text) => { const message = typeof text === 'string' ? JSON.parse(text) : text;
+           if (message.method === 'browser_open') window.__opened = message.params.href; else send(text); }")
+        .await;
+    tab.click("Continue with GitHub").await;
+    tab.see("Finish in your browser").await;
+    let start = tab.until("the browser's address", "window.__opened").await;
+
+    // What the browser does with it. The provider sends it back with a code.
+    let response = app.http.get(start.as_str().unwrap()).send().await.unwrap();
+    let state = response.headers()[LOCATION].to_str().unwrap().split("state=").nth(1).unwrap().to_owned();
+    let state = state.split('&').next().unwrap();
+    let cookie = response.headers()[SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let back = format!("{}/api/v1/auth/oauth/github/callback?code=c&state={state}", app.url);
+    let response = app.http.get(back).header(COOKIE, cookie).send().await.unwrap();
+    let link = response.headers()[LOCATION].to_str().unwrap().to_owned();
+    tab.goto(&link).await;
+    tab.see("Total Interviews").await;
+    // The same link does nothing the second time, except saying so.
+    tab.goto("https://elsewhere.example/signed-in?error=oauth").await;
+    tab.click("Cancel").await;
+    finish(vec![tab]).await;
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs the Windows app"]
 async fn from_registration_to_a_report_and_practice(pool: PgPool) {
-    let (app, browser) = start(pool).await;
-    let tab = Tab::open(&browser, &app.url).await;
+    let app = start(pool).await;
+    let tab = Tab::open(&app.url).await;
 
     // Registration, and the first look at an empty workspace.
     tab.see("Sign in").await;
@@ -343,7 +509,7 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
     let link = app.mailed_link("cam@example.com", "/invite/").await;
 
     // The candidate takes the interview in a tab of their own.
-    let candidate = Tab::open(&browser, &link).await;
+    let candidate = Tab::open(&link).await;
     candidate.see("Cam Reyes").await;
     candidate.shot("09-start").await;
     candidate.click("Start interview").await;
@@ -357,8 +523,11 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
     candidate.enter().await;
     candidate.see("Saved").await;
     candidate.shot("11-whiteboard").await;
-    // A reload keeps the interview and the drawing.
-    candidate.goto(&format!("{}/live", app.url)).await;
+    // Closing the app by accident keeps the interview and the drawing.
+    candidate.no_problems();
+    let folder = candidate.close().await;
+    let candidate = Tab::start(folder, &link, &[]).await;
+    candidate.click("Continue interview").await;
     candidate
         .until(
             "the drawing",
@@ -373,6 +542,7 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
     // The report, with quotes checked against the transcript, and a human decision.
     evalora_api::work_once(&app.state).await;
     tab.click("Sessions").await;
+    tab.see("the people who took them").await;
     tab.click("Cam Reyes").await;
     tab.see("Your team's decision").await;
     tab.see("committed offsets manually").await;
@@ -394,7 +564,7 @@ async fn from_registration_to_a_report_and_practice(pool: PgPool) {
     tab.see("At [company] I led").await;
     tab.shot("14-practice").await;
 
-    finish(vec![tab, candidate], browser).await;
+    finish(vec![tab, candidate]).await;
 }
 
 /// Drags out a rectangle on the whiteboard.
@@ -421,10 +591,51 @@ async fn draw(tab: &Tab) {
     tab.page.execute(mouse(DispatchMouseEventType::MouseReleased, at(0.5, 0.5))).await.unwrap();
 }
 
+/// Nothing of the interview or question before may stay on the screen.
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
+async fn a_new_link_or_question_replaces_the_old_one(pool: PgPool) {
+    let app = start(pool).await;
+    let ana = app.register("Ana").await;
+    let choice = |text: &str| {
+        json!({ "kind": "single_choice", "difficulty": "easy", "text": text,
+                "options": [{ "label": "Kafka", "is_correct": true }, { "label": "Postgres" }] })
+    };
+    let one = app.interview(&ana, json!([question("Why Rust?")]), json!({})).await;
+    let two = json!([choice("Pick the queue"), choice("Pick the log")]);
+    let two = app.interview(&ana, two, json!({})).await;
+    let link = |interview: &Value| format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap());
+
+    let candidate = Tab::open(&link(&one)).await;
+    candidate.see("1 question").await;
+    candidate.goto(&link(&two)).await;
+    candidate.see("2 questions").await;
+    // The same for the links in emails, where the older one may have expired.
+    candidate.goto(&format!("{}/verify-email?token=old", app.url)).await;
+    candidate.gone("Checking the link").await;
+    candidate.goto(&app.mailed_link(&ana.email, "/verify-email").await).await;
+    candidate.see("Your email address is confirmed.").await;
+    candidate.goto(&link(&two)).await;
+    candidate.see("2 questions").await;
+
+    candidate.fill("Your name", "Cam").await;
+    candidate.click("Start interview").await;
+    candidate.see("Pick the queue").await;
+    candidate.click("Postgres").await;
+    candidate.see("Saved").await;
+    candidate.click("Submit answer").await;
+    candidate.see("Pick the log").await;
+    let chosen = "document.querySelectorAll('[role=radio][aria-checked=true]').length";
+    candidate
+        .until("no choice yet", &format!("document.querySelector('[role=radio]') && {chosen} === 0"))
+        .await;
+    finish(vec![candidate]).await;
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs the Windows app"]
 async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
-    let (app, browser) = start(pool).await;
+    let app = start(pool).await;
     let ana = app.register("Ana").await;
     app.add_provider(&ana).await;
     let questions = json!([
@@ -438,7 +649,7 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     let link = format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap());
 
     // Consent comes first, and the page says what is recorded.
-    let candidate = Tab::open(&browser, &link).await;
+    let candidate = Tab::open(&link).await;
     candidate.fill("Your name", "Cam").await;
     candidate.click("Video").await;
     candidate.see("Your camera and microphone are recorded.").await;
@@ -465,9 +676,10 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     candidate.shot("22-video-coding").await;
 
     // Someone from the team watches, and the candidate is told.
-    let tab = Tab::open(&browser, &app.url).await;
+    let tab = Tab::open(&app.url).await;
     sign_in(&tab, &ana.email).await;
     tab.click("Sessions").await;
+    tab.see("the people who took them").await;
     tab.click("Cam").await;
     tab.click("Watch live").await;
     candidate.see("The team is watching").await;
@@ -486,7 +698,7 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     candidate.click("End").await;
     candidate.click("End interview").await;
     candidate.see("Your interview is complete.").await;
-    candidate.see("You can close this page.").await;
+    candidate.see("You can close Evalora.").await;
 
     // The recording's last piece was stored after the interview ended.
     let sessions = app.get(&format!("/orgs/{}/sessions", ana.org), &ana.token).await;
@@ -498,10 +710,10 @@ async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
     tab.click("Part 1").await;
     tab.until("playback", "[...document.querySelectorAll('video')].some((v) => v.currentTime > 0)").await;
     tab.shot("25-recording").await;
-    finish(vec![tab, candidate], browser).await;
+    finish(vec![tab, candidate]).await;
 }
 
-/// What Chrome's fake microphone hears, over and over: two seconds of something
+/// What the fake microphone hears, over and over: two seconds of something
 /// like a voice, and enough quiet around it to end an answer.
 fn spoken_answer() -> PathBuf {
     let rate = evalora_voice_engine::SAMPLE_RATE;
@@ -515,28 +727,43 @@ fn spoken_answer() -> PathBuf {
         (voice * syllables * 9000.0) as i16
     };
     let samples: Vec<i16> = (0..rate * 8).map(sample).collect();
-    let file = std::env::temp_dir().join(format!("evalora-test-{}.wav", uuid::Uuid::now_v7()));
+    let file = std::env::temp_dir().join("evalora-answer.wav");
     std::fs::write(&file, evalora_voice_engine::to_wav(&samples, rate)).unwrap();
     file
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
 async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
-    let microphone = format!("use-file-for-fake-audio-capture={}", spoken_answer().display());
-    let (app, browser) = start_with(pool, &[microphone.as_str()]).await;
+    let microphone = format!("--use-file-for-fake-audio-capture={}", spoken_answer().display());
+    let app = start(pool).await;
     let ana = app.register("Ana").await;
     app.add_provider(&ana).await;
     let questions = json!([question("Describe a consumer you built."), question("What would you change?")]);
     let interview = app.interview(&ana, questions, json!({})).await;
 
     let link = format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap());
-    let candidate = Tab::open(&browser, &link).await;
+    let candidate = Tab::open_with(&link, &[&microphone]).await;
     candidate.fill("Your name", "Cam").await;
     candidate.click("Voice").await;
     candidate.click("Start interview").await;
     candidate.see("Microphone: ready").await;
+    // The voice connection fails until the app gives up, and then the candidate starts it again.
+    candidate
+        .js("const [Real, later] = [WebSocket, setTimeout]; window.cut = true;
+            window.WebSocket = new Proxy(Real, { construct(target, args) {
+                if (!cut) return new target(...args);
+                const closed = { readyState: 3, send() {}, close() {} };
+                later(() => closed.onclose());
+                return closed;
+            } });
+            window.setTimeout = (run, wait, ...rest) => later(run, cut ? 0 : wait, ...rest); null")
+        .await;
     candidate.click("Join interview").await;
+    candidate.see("Reconnect voice").await;
+    candidate.js("window.cut = false; null").await;
+    candidate.click("Reconnect voice").await;
+    candidate.gone("Reconnect voice").await;
     candidate.see("Describe a consumer you built.").await;
     // Nothing is typed or clicked from here on.
     candidate.see("I committed offsets manually.").await;
@@ -547,29 +774,29 @@ async fn a_spoken_answer_moves_the_interview_on(pool: PgPool) {
     let path = format!("/sessions/{}", sessions["items"][0]["id"].as_str().unwrap());
     let messages = app.get(&path, &ana.token).await["messages"].clone();
     assert!(messages.as_array().unwrap().iter().any(|m| m["source"] == "voice"), "{messages}");
-    finish(vec![candidate], browser).await;
+    finish(vec![candidate]).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
 async fn every_screen_works_in_the_dark_theme(pool: PgPool) {
     every_screen(pool, "dark", 1440, 900).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
 async fn every_screen_works_in_the_light_theme(pool: PgPool) {
     every_screen(pool, "light", 1440, 900).await;
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-#[ignore = "needs a browser and a web build"]
+#[ignore = "needs the Windows app"]
 async fn every_screen_fits_on_a_phone(pool: PgPool) {
     every_screen(pool, "dark", 390, 844).await;
 }
 
 async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
-    let (app, browser) = start(pool).await;
+    let app = start(pool).await;
     let ana = app.register("Ana").await;
     app.add_provider(&ana).await;
     let questions = json!([question("Describe a consumer you built."), question("What would you change?")]);
@@ -606,9 +833,9 @@ async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
         ("interview", format!("/interviews/{id}"), "Add question"),
         ("interview-settings", format!("/interviews/{id}?tab=settings"), "Interview language"),
         ("sessions", "/sessions".into(), "Cam Reyes"),
-        ("candidates", "/sessions?tab=candidates".into(), "Noor Haddad"),
+        ("candidates", "/sessions?tab=candidates".into(), "Add candidate"),
         ("session", path("/sessions", &session["id"]), "Your team's decision"),
-        ("candidate", path("/candidates", &person["id"]), "Noor Haddad"),
+        ("candidate", path("/candidates", &person["id"]), "Upload resume"),
         ("practices", "/practices".into(), "In progress"),
         ("practice", path("/practices", &practice["summary"]["id"]), "Suggested answer"),
         ("questions", "/questions".into(), "A deploy fails at night"),
@@ -622,7 +849,7 @@ async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
         ("support", "/support".into(), "Common questions"),
         ("profile", "/profile".into(), "Signed-in devices"),
     ];
-    let tab = Tab::open(&browser, &app.url).await;
+    let tab = Tab::open(&app.url).await;
     sign_in(&tab, &ana.email).await;
     tab.size(width, height).await;
     let profile = json!({ "name": "Ana", "headline": "", "theme": theme });
@@ -633,5 +860,5 @@ async fn every_screen(pool: PgPool, theme: &str, width: i64, height: i64) {
         tab.shot(&format!("{theme}-{width}-{name}")).await;
         tab.fits(name).await;
     }
-    finish(vec![tab], browser).await;
+    finish(vec![tab]).await;
 }

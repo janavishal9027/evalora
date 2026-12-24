@@ -37,7 +37,7 @@ A project is either visible to the whole organization or restricted to named mem
 ## 3. Functional requirements
 
 ### FR-1 Accounts
-Email and password (Argon2id), Google and GitHub OAuth2, email verification, password recovery, short-lived JWT access tokens, rotating refresh tokens with reuse detection, and a list of active sessions that can be revoked.
+Email and password (Argon2id), Google and GitHub OAuth2 through the system browser, email verification, password recovery, short-lived JWT access tokens, rotating refresh tokens with reuse detection, and a list of active sessions that can be revoked.
 
 ### FR-2 No commercial restrictions
 There are no plans, credits, quotas, token limits or time limits, and no tables, endpoints or screens for them. An interview's *target duration* only guides the interviewer's pacing and never ends a session. Rate limits exist purely against abuse, and are the same for every account. Organizations bring their own AI provider keys and pay those providers directly.
@@ -58,7 +58,7 @@ Manual entry, CSV/XLSX import, PDF resume upload with text and field extraction,
 The engine, not the model, owns progress. It tracks the current question and the follow-up budget, and decides which moves the model may make. Sessions resume after a disconnect. If no AI provider is configured, the interview runs in *scripted mode*: questions are asked verbatim without follow-ups, and the interface says so.
 
 ### FR-8 Voice
-Server-side voice activity detection, utterance segmentation, pluggable STT and TTS, sentence-by-sentence speech, interruption handling, silence prompts and reconnection. With no STT/TTS provider configured, the browser's own speech APIs are used where available.
+Server-side voice activity detection, utterance segmentation, pluggable STT and TTS, sentence-by-sentence speech, interruption handling, silence prompts and reconnection. With no TTS provider configured, the device's own voices are used where the web view offers them. Without an STT provider, candidates type.
 
 ### FR-9 Video
 Camera and microphone preview, segmented recording uploads, and live observation by a team member over WebRTC, signalled through the server's WebSocket.
@@ -81,7 +81,10 @@ Configurable logging of tab visibility, focus loss, paste, full-screen exit and 
 ### FR-15 Notifications
 In-app notifications and an email outbox with retries, covering invitations, reminders, completions and team invites.
 
-### FR-16 Developer API
+### FR-16 Links
+Every link in an email or message opens in the app, on each platform. Without the app, it shows where to get it. People can also paste a link into the app.
+
+### FR-17 Developer API
 The same `/api/v1` REST API the clients use, authenticated by organization API keys, with a generated OpenAPI 3.1 document.
 
 ## 4. Non-functional requirements
@@ -93,13 +96,14 @@ The same `/api/v1` REST API the clients use, authenticated by organization API k
 | Performance | List endpoints paginated and indexed; no N+1 queries |
 | Observability | Structured `tracing` logs with request IDs, liveness and readiness endpoints |
 | Accessibility | Keyboard operable, visible focus, labelled controls, contrast-checked palette |
-| Portability | One shared Dioxus application for web, Windows and Android |
+| Platforms | Windows 10 and 11, Android 10 and newer, iOS 16.4 and newer, from one shared Dioxus application. **Web, macOS and Linux apps are out of scope.** The server runs on Linux, or on Windows for development |
 
 ## 5. Known limits
 
-- Browser-based monitoring cannot detect a second device, a virtual machine or another person in the room.
+- Monitoring inside an app cannot detect a second device, a virtual machine or another person in the room.
 - Speech recognition quality, voices and languages depend on the configured provider.
 - AI scores are assistance for a human reviewer, not hiring decisions.
-- Google and GitHub sign-in work in the web app only.
+- Everyone who takes part needs the app, including candidates.
+- An interface test runs on Windows only. The phone apps share its code, but not its web view.
 
 What is finished, and how each part was checked, is in the [roadmap](roadmap.md).

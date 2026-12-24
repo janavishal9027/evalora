@@ -85,7 +85,7 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then_some(token.trim())
 }
 
-/// Browsers cannot set headers on a WebSocket, so the token travels as a second
+/// Web views cannot set headers on a WebSocket, so the token travels as a second
 /// subprotocol. Unlike a query string, that does not end up in access logs.
 fn socket_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(SEC_WEBSOCKET_PROTOCOL)?.to_str().ok()?;

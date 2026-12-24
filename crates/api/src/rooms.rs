@@ -1,5 +1,5 @@
 //! Relays WebRTC signalling between a candidate and the people watching. Media
-//! flows directly between browsers and never through the server.
+//! flows directly between the apps and never through the server.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};

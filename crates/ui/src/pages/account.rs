@@ -1,15 +1,20 @@
 //! Signing in, registering and the links sent by email.
 
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use dioxus::prelude::*;
 use evalora_domain::api::{
-    AuthOptions, EmailRequest, LoginRequest, RegisterRequest, ResetPasswordRequest, TokenRequest,
-    TokenResponse,
+    AuthOptions, CodeRequest, EmailRequest, LoginRequest, RegisterRequest, ResetPasswordRequest,
+    TokenRequest, TokenResponse,
 };
 use reqwest::Method;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
-use crate::api::{Body, Failure, NATIVE};
+use crate::api::{Body, Failure, Outcome};
 use crate::components::{Button, Empty, Icon, LinkButton, Look, Notice, Problem, Shade, TextInput};
 use crate::js;
+use crate::links::{Link as Address, open_link};
 use crate::route::Route;
 use crate::shell::{Logo, Splash};
 use crate::state::{Auth, use_action, use_app};
@@ -51,7 +56,7 @@ fn use_leave_when_signed_in() {
 }
 
 #[component]
-pub fn Login(error: String) -> Element {
+pub fn Login() -> Element {
     let app = use_app();
     let action = use_action();
     let mut form = use_signal(LoginRequest::default);
@@ -61,11 +66,6 @@ pub fn Login(error: String) -> Element {
     }
     rsx! {
         Entrance { title: "Welcome back",
-            if error == "oauth" {
-                div { class: "mb-4",
-                    Problem { message: "Signing in with that provider didn't work. Try again, or use your email and password." }
-                }
-            }
             form {
                 class: "grid gap-4",
                 onsubmit: move |event| {
@@ -87,24 +87,42 @@ pub fn Login(error: String) -> Element {
                 Link { to: Route::ForgotPassword {}, class: "underline-offset-4 hover:underline", "Forgot password?" }
                 Link { to: Route::Register {}, class: "text-accent underline-offset-4 hover:underline", "Create an account" }
             }
+            div { class: "mt-5 flex items-center justify-between gap-3 border-t border-line pt-5",
+                span { class: "text-soft", "Invited to an interview or a team?" }
+                LinkButton { to: Route::OpenLink {}, look: Look::Secondary, small: true, "Open a link" }
+            }
+            ServerSetting {}
         }
-        ServerSetting {}
     }
 }
 
-/// Google and GitHub, when the server has them. They return to a web address,
-/// so installed apps use email and password.
+/// Google and GitHub, when the server has them. Both open in the system browser,
+/// which returns to the app with a link.
 #[component]
 fn Providers() -> Element {
     let app = use_app();
-    let options = use_resource(move || async move {
-        app.api.live::<AuthOptions>(Method::GET, "/auth/options", None, Body::Empty).await.unwrap_or_default()
+    let options = use_resource(move || {
+        // Asks again when another server is chosen.
+        app.api.base.read();
+        async move {
+            app.api
+                .live::<AuthOptions>(Method::GET, "/auth/options", None, Body::Empty)
+                .await
+                .unwrap_or_default()
+        }
     });
+    let secret = use_hook(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
+    let mut waiting = use_signal(|| false);
     let options = options.read().clone().unwrap_or_default();
-    if NATIVE || !(options.google || options.github) {
+    let offered: Vec<_> = [("google", "Google", options.google), ("github", "GitHub", options.github)]
+        .into_iter()
+        .filter(|(_, _, on)| *on)
+        .collect();
+    if offered.is_empty() {
         return rsx! {};
     }
-    let link = "inline-flex h-9 items-center justify-center rounded-md border border-line font-medium transition-colors hover:border-line-strong hover:bg-raised";
+    // The secret stays in the app. The browser carries only its hash.
+    let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&secret));
     rsx! {
         div { class: "my-5 flex items-center gap-3 text-xs text-soft",
             span { class: "h-px flex-1 bg-line" }
@@ -112,27 +130,105 @@ fn Providers() -> Element {
             span { class: "h-px flex-1 bg-line" }
         }
         div { class: "grid gap-2",
-            if options.google {
-                a { class: link, href: app.api.url("/auth/oauth/google/start"), "Continue with Google" }
+            for (id , name , _) in offered {
+                a {
+                    key: "{id}",
+                    class: "inline-flex h-9 items-center justify-center rounded-md border border-line font-medium transition-colors hover:border-line-strong hover:bg-raised",
+                    href: app.api.url(&format!("/auth/oauth/{id}/start?challenge={challenge}")),
+                    onclick: {
+                        let secret = secret.clone();
+                        move |_| {
+                            js::tell("set", (VERIFIER, &secret));
+                            waiting.set(true);
+                        }
+                    },
+                    "Continue with {name}"
+                }
             }
-            if options.github {
-                a { class: link, href: app.api.url("/auth/oauth/github/start"), "Continue with GitHub" }
+        }
+        if waiting() {
+            p { class: "mt-3 text-soft", role: "status", "Finish in your browser, which brings you back here. If it doesn't, copy the link it shows and choose Open a link." }
+        }
+    }
+}
+
+/// Where the secret waits while the browser is open.
+const VERIFIER: &str = "verifier";
+
+/// Exchanges the code from the browser for a sign-in.
+#[component]
+pub fn SignedIn(code: ReadSignal<String>, error: ReadSignal<String>) -> Element {
+    let app = use_app();
+    use_leave_when_signed_in();
+    let result = use_resource(move || {
+        let (code, refused) = (code(), !error.read().is_empty());
+        async move {
+            let verifier = js::ask::<Option<String>>("get", [VERIFIER]).await.flatten();
+            let Some(verifier) = verifier.filter(|_| !refused) else {
+                return Err(Failure::new(
+                    "Signing in with that provider didn't work. Try again, or use your email and password.",
+                ));
+            };
+            let body = Body::json(&CodeRequest { code, verifier });
+            let tokens: TokenResponse = app.api.live(Method::POST, "/auth/oauth/token", None, body).await?;
+            js::tell("set", (VERIFIER, ()));
+            app.api.accept(tokens);
+            app.load_me().await
+        }
+    });
+    let failure: Option<Failure> =
+        result.read().as_ref().and_then(|result: &Outcome<()>| result.clone().err());
+    rsx! {
+        Entrance { title: "Signing in",
+            match failure {
+                None => rsx! { p { class: "text-soft", role: "status", "Finishing your sign-in…" } },
+                Some(failure) => rsx! {
+                    Problem { message: failure.message }
+                    LinkButton { to: Route::login(), class: "mt-5 w-full", "Back to sign in" }
+                },
             }
         }
     }
 }
 
-/// Installed apps can point at any Evalora server.
+/// For links that the system did not hand over by itself.
+#[component]
+pub fn OpenLink() -> Element {
+    let action = use_action();
+    let mut text = use_signal(String::new);
+    rsx! {
+        Entrance { title: "Open a link", text: "Paste the link from your email or message. It also tells the app which server to use.",
+            form {
+                class: "grid gap-4",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    action.clear();
+                    if Address::parse(&text.peek()).is_some() {
+                        open_link(text.peek().clone());
+                    } else {
+                        action.reject(Failure::new("This isn't an Evalora link. Copy all of it, from https:// to the end."));
+                    }
+                },
+                TextInput { label: "Link", kind: "url", required: true, placeholder: "https://", value: text(), oninput: move |value| text.set(value) }
+                Problem { message: action.message() }
+                Button { submit: true, "Open" }
+            }
+            p { class: "mt-5 text-center",
+                Link { to: Route::Dashboard {}, class: "text-soft underline-offset-4 hover:underline", "Back" }
+            }
+        }
+    }
+}
+
+/// The app works with any Evalora server.
 #[component]
 fn ServerSetting() -> Element {
     let app = use_app();
-    let mut base = app.api.base;
-    let mut address = use_signal(|| base.peek().clone());
-    if !NATIVE {
-        return rsx! {};
-    }
+    let mut address = use_signal(|| app.api.base.peek().clone());
+    // A link may have chosen another one.
+    use_effect(move || address.set(app.api.base.read().clone()));
     rsx! {
-        div { class: "fixed inset-x-0 bottom-0 mx-auto flex max-w-sm items-end gap-2 p-4",
+        div { class: "mt-5 flex items-end gap-2 border-t border-line pt-5",
             div { class: "flex-1",
                 TextInput { label: "Evalora server", kind: "url", value: address(), oninput: move |text| address.set(text) }
             }
@@ -141,9 +237,8 @@ fn ServerSetting() -> Element {
                 onclick: move |_| {
                     let server = address.peek().trim().trim_end_matches('/').to_owned();
                     if server.starts_with("https://") || server.starts_with("http://") {
-                        js::tell("set", ("server", &server));
-                        base.set(server);
                         app.done("Server saved.");
+                        spawn(app.connect(server));
                     } else {
                         app.fail(&Failure::new("Start the address with https:// or http://."));
                     }
@@ -226,12 +321,11 @@ pub fn ForgotPassword() -> Element {
 }
 
 #[component]
-pub fn ResetPassword(token: String) -> Element {
+pub fn ResetPassword(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let action = use_action();
     let navigator = use_navigator();
     let mut password = use_signal(String::new);
-    let token = use_signal(|| token);
     rsx! {
         Entrance { title: "Choose a new password", text: "This signs you out everywhere else.",
             form {
@@ -255,10 +349,10 @@ pub fn ResetPassword(token: String) -> Element {
 }
 
 #[component]
-pub fn VerifyEmail(token: String) -> Element {
+pub fn VerifyEmail(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let result = use_resource(move || {
-        let body = Body::json(&TokenRequest { token: token.clone() });
+        let body = Body::json(&TokenRequest { token: token() });
         async move { app.api.live::<()>(Method::POST, "/auth/verify-email", None, body).await }
     });
     let result = result.read().clone();
@@ -276,11 +370,10 @@ pub fn VerifyEmail(token: String) -> Element {
 
 /// Accepts a team invitation. The shell asks for sign-in first and returns here.
 #[component]
-pub fn Join(token: String) -> Element {
+pub fn Join(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let action = use_action();
     let navigator = use_navigator();
-    let token = use_signal(|| token);
     let email = app.me().map(|me| me.email).unwrap_or_default();
     rsx! {
         Empty { icon: Icon::Users, title: "You've been invited to a team", text: "You are signed in as {email}. Accept to see the team's interviews.",

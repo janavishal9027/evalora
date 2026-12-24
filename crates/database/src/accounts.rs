@@ -45,6 +45,8 @@ pub enum Rotation {
 pub enum OneTimePurpose {
     VerifyEmail,
     ResetPassword,
+    /// Brings a Google or GitHub sign-in from the system browser into the app.
+    AppSignIn,
 }
 
 impl OneTimePurpose {
@@ -52,11 +54,12 @@ impl OneTimePurpose {
         match self {
             Self::VerifyEmail => "verify_email",
             Self::ResetPassword => "reset_password",
+            Self::AppSignIn => "app_sign_in",
         }
     }
 }
 
-/// Two tabs may refresh with the same cookie at almost the same moment. Within
+/// Two windows may refresh with the same token at almost the same moment. Within
 /// this window that is treated as a race, not as theft.
 const REPLAY_GRACE: Duration = Duration::seconds(10);
 
@@ -315,14 +318,14 @@ impl Db {
         all(query.bind(user), &self.pool).await
     }
 
-    /// Replaces earlier tokens for the same purpose and queues the mail that carries it.
+    /// Replaces earlier tokens for the same purpose, and queues the mail that carries it, if any.
     pub async fn create_one_time_token(
         &self,
         user: Uuid,
         purpose: OneTimePurpose,
         hash: &[u8],
         lifetime: Duration,
-        mail: &Mail,
+        mail: Option<&Mail>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = $2")
@@ -340,7 +343,9 @@ impl Db {
         .bind(Utc::now() + lifetime)
         .execute(&mut *tx)
         .await?;
-        queue(&mut *tx, mail).await?;
+        if let Some(mail) = mail {
+            queue(&mut *tx, mail).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

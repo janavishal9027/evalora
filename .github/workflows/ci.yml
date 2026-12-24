@@ -1,9 +1,7 @@
 name: CI
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+# Every push, so pull requests show the checks of their latest commit.
+on: push
 
 permissions:
   contents: read
@@ -24,7 +22,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --package evalora-ui --package evalora-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --package evalora-ui --all-targets -- -D warnings
       - name: The generated stylesheet is up to date
         run: |
           curl -fsSL -o tailwindcss https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64
@@ -51,29 +49,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo test --locked --package evalora-ui
-      - name: Install the Dioxus CLI
-        run: |
-          name=dx-x86_64-unknown-linux-gnu
-          release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "$release/$name.tar.gz" -O "$release/$name.sha256"
-          sha256sum --check --ignore-missing $name.sha256
-          mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Build the web app
-        run: dx build --web --release --package evalora-web
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      - name: Browser tests
-        run: cargo test --locked --package evalora-api --test browser -- --ignored --test-threads=2
-        env:
-          EVALORA_WEB_DIR: ${{ github.workspace }}/target/dx/evalora-web/release/web/public
-          EVALORA_SHOTS: ${{ runner.temp }}/screenshots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: screenshots
-          path: ${{ runner.temp }}/screenshots
-          if-no-files-found: ignore
 
   container:
     runs-on: ubuntu-latest
@@ -88,17 +63,19 @@ jobs:
           } > .env
           docker compose up --build --detach --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8080/readyz
-          curl -fsS http://127.0.0.1:8080/ | grep -q "<title>Evalora</title>"
+          curl -fsS http://127.0.0.1:8080/ | grep -q "This is an Evalora server"
       - if: failure()
         run: docker compose logs
 
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Install the Dioxus CLI
-        shell: bash
         run: |
           name=dx-x86_64-pc-windows-msvc
           release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
@@ -106,21 +83,61 @@ jobs:
           curl -fsSLO "$release/$name.zip" -O "$release/$name.sha256"
           sha256sum --check --ignore-missing $name.sha256
           mkdir -p bin && 7z x -obin $name.zip && cygpath -w "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: cargo clippy --locked --package evalora-desktop --package evalora-mobile --package evalora-api --all-targets -- -D warnings
+      - run: cargo test --locked --package evalora-desktop
       - name: Build the installer
-        shell: bash
         run: dx bundle --desktop --release --package evalora-desktop --package-types nsis --out-dir "$GITHUB_WORKSPACE/dist"
       - uses: actions/upload-artifact@v7
         with:
           name: evalora-windows
           path: dist
           if-no-files-found: error
+      # The rest uses the app that the installer put in place, not the build folder.
+      - name: Install it
+        shell: pwsh
+        run: |
+          Start-Process (Get-ChildItem dist/*-setup.exe) -ArgumentList /S -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Evalora\evalora.exe"
+          if (-not (Test-Path $app)) { throw "The installer did not create $app" }
+          $command = (Get-Item HKCU:\Software\Classes\evalora\shell\open\command).GetValue("")
+          if ($command -ne "`"$app`" `"%1`"") { throw "evalora:// links run: $command" }
+          "EVALORA_APP=$app" >> $env:GITHUB_ENV
+      - name: Start PostgreSQL
+        shell: pwsh
+        run: |
+          $service = Get-Service postgresql*
+          Set-Service $service.Name -StartupType Manual
+          Start-Service $service.Name
+          "DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres" >> $env:GITHUB_ENV
+      - name: Interface tests
+        run: tests/explain.sh cargo test --locked --package evalora-api --test windows_app -- --ignored --test-threads=2
+        env:
+          EVALORA_SHOTS: ${{ runner.temp }}/screenshots
+          EVALORA_ADMINISTRATOR: "1"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+      - name: Uninstall it
+        shell: pwsh
+        run: |
+          Start-Process "$env:LOCALAPPDATA\Programs\Evalora\uninstall.exe" -ArgumentList /S -Wait
+          Start-Sleep 5
+          if (Test-Path HKCU:\Software\Classes\evalora) { throw "The uninstaller left the link registration behind" }
 
   android:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Phones, and the emulator that the test uses.
+        target: [aarch64-linux-android, x86_64-linux-android]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: rustup target add aarch64-linux-android
+      - run: rustup target add ${{ matrix.target }}
       - name: Install the Dioxus CLI
         run: |
           name=dx-x86_64-unknown-linux-gnu
@@ -133,11 +150,60 @@ jobs:
       - name: Build the app
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          dx build --android --package evalora-mobile --target aarch64-linux-android
+          dx build --android --package evalora-mobile --target ${{ matrix.target }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
       - uses: actions/upload-artifact@v7
+        if: startsWith(matrix.target, 'aarch64')
         with:
           name: evalora-android-debug
           path: target/dx/evalora/**/*.apk
+          if-no-files-found: error
+      - name: Start an emulator
+        if: startsWith(matrix.target, 'x86_64')
+        run: |
+          tests/explain.sh tests/phone/start-emulator.sh
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Open links in the app
+        if: startsWith(matrix.target, 'x86_64')
+        run: |
+          adb install "$(find target/dx/evalora -name '*.apk' | head -n 1)"
+          tests/explain.sh tests/phone/links.sh android
+      - name: What the phone logged
+        if: failure() && startsWith(matrix.target, 'x86_64')
+        run: adb logcat -d | grep -iE "evalora|dioxus|AndroidRuntime|RustStdoutStderr|chromium" | tail -n 200
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Install the Dioxus CLI
+        run: |
+          name=dx-aarch64-apple-darwin
+          release=https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$release/$name.tar.gz" -O "$release/$name.sha256"
+          shasum --algorithm 256 --check --ignore-missing $name.sha256
+          mkdir -p bin && tar -xzf $name.tar.gz -C bin && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # An app for real devices has to be signed with an Apple Developer account.
+      - run: cargo check --locked --package evalora-mobile --target aarch64-apple-ios
+      - name: Build the app for the simulator
+        run: dx build --ios --package evalora-mobile --target aarch64-apple-ios-sim
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      - name: Start a simulator
+        run: |
+          id=$(xcrun simctl list devices available | grep -m 1 iPhone | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id"
+      - name: Open links in the app
+        run: |
+          app=$(find target/dx/evalora -name '*.app' -type d | head -n 1)
+          tests/explain.sh xcrun simctl install booted "$app"
+          tests/explain.sh tests/phone/links.sh ios
+      - uses: actions/upload-artifact@v7
+        with:
+          name: evalora-ios-simulator
+          path: target/dx/evalora/**/*.app
           if-no-files-found: error

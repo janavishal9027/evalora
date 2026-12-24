@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use evalora_api::{AppState, Config, Services};
+use evalora_api::{AppDownloads, AppState, Config, Services, SignInHosts};
 use evalora_code_runner::{CodeRunner, Output, RunError};
 use evalora_database::Db;
 use evalora_notify::{Email, MailError, Mailer};
@@ -152,14 +152,14 @@ impl App {
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = Config {
             public_url: "https://evalora.test".into(),
-            allowed_origins: Vec::new(),
+            apps: AppDownloads::default(),
             google: None,
             github: None,
             allow_private_ai_hosts: true,
             trust_proxy: false,
             ice_servers: Vec::new(),
             support_email: Some("help@evalora.test".into()),
-            static_dir: None,
+            sign_in_hosts: SignInHosts::default(),
         };
         adjust(&mut config, &url);
         let services = Services {
@@ -274,4 +274,21 @@ pub struct Account {
 
 pub fn question(text: &str) -> Value {
     json!({ "kind": "open_ended", "difficulty": "medium", "text": text })
+}
+
+/// Stands in for GitHub: every code belongs to the same person.
+pub async fn sign_in_provider() -> String {
+    let provider = Router::new()
+        .route("/login/access_token", post(|| async { Json(json!({ "access_token": "x" })) }))
+        .route("/user", get(|| async { Json(json!({ "id": 7, "login": "ana", "name": "Ana Silva" })) }))
+        .route(
+            "/user/emails",
+            get(|| async {
+                Json(json!([{ "email": "ana@example.com", "primary": true, "verified": true }]))
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    url
 }

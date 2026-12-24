@@ -3,6 +3,8 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use dioxus::prelude::*;
 use evalora_domain::api::{Me, Membership, Project};
 use evalora_domain::rbac::Permission;
@@ -13,6 +15,7 @@ use uuid::Uuid;
 use crate::api::{Api, Failure, Outcome};
 use crate::components::{Button, Empty, Icon, Look, Skeleton};
 use crate::js;
+use crate::links::Link;
 
 #[derive(Clone, PartialEq)]
 pub enum Auth {
@@ -46,6 +49,12 @@ pub struct App {
     pub toasts: Signal<Vec<Toast>>,
     /// Where to go after signing in.
     pub next: Signal<Option<String>>,
+    /// A link to follow.
+    pub link: Signal<Option<Link>>,
+    /// Set once the previous visit is restored.
+    pub started: Signal<bool>,
+    /// Whether anyone ever chose a server, or it is still the built-in suggestion.
+    pub chosen: Signal<bool>,
 }
 
 impl App {
@@ -59,6 +68,9 @@ impl App {
             // `toast` changes it from the root scope.
             toasts: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
             next: Signal::new(None),
+            link: Signal::new(None),
+            started: Signal::new(false),
+            chosen: Signal::new(false),
         }
     }
 
@@ -69,12 +81,25 @@ impl App {
         if let Some(theme) = saved("theme").await {
             js::tell("theme", [theme]);
         }
-        if let Some(server) = saved("server").await.filter(|_| crate::api::NATIVE) {
+        if let Some(server) = saved("server").await {
             self.api.base.set(server);
+            self.chosen.set(true);
         }
         self.org.set(saved("org").await.and_then(|id| id.parse().ok()));
         self.project.set(saved("project").await.and_then(|id| id.parse().ok()));
-        match self.api.renew(None).await {
+        // A link may lead elsewhere, so it does not wait for this server's answer.
+        self.started.set(true);
+        self.restore().await;
+    }
+
+    /// Uses the sign-in that this device has for the current server, if any.
+    async fn restore(mut self) {
+        let server = self.api.base.peek().clone();
+        let restored = self.api.renew(None).await;
+        if *self.api.base.peek() != server {
+            return;
+        }
+        match restored {
             Ok(true) => {
                 if let Err(failure) = self.load_me().await {
                     self.auth.set(Auth::SignedOut);
@@ -89,6 +114,15 @@ impl App {
         }
     }
 
+    /// Moves to another server. Its own sign-in is used again.
+    pub async fn connect(mut self, server: String) {
+        self.auth.set(Auth::Checking);
+        self.projects.set(Vec::new());
+        self.api.connect(server);
+        self.chosen.set(true);
+        self.restore().await;
+    }
+
     pub async fn load_me(mut self) -> Outcome<()> {
         let me: Me = self.api.get("/me").await?;
         js::tell("theme", [me.theme]);
@@ -97,8 +131,11 @@ impl App {
             self.org.set(me.organizations.first().map(|org| org.id));
             self.project.set(None);
         }
+        // First the projects: once signed in, the screen that waits for this is gone,
+        // and its unfinished work with it.
+        let projects = self.load_projects().await;
         self.auth.set(Auth::SignedIn(me));
-        self.load_projects().await
+        projects
     }
 
     pub async fn load_projects(mut self) -> Outcome<()> {
@@ -193,6 +230,18 @@ impl App {
 
     pub fn fail(self, failure: &Failure) {
         self.toast(Tone::Bad, failure.message.clone());
+    }
+
+    /// Gives the person a file in the way their system does that.
+    pub fn save(self, name: &'static str, kind: impl Into<String>, bytes: impl AsRef<[u8]>) {
+        let file = (name, kind.into(), BASE64_STANDARD.encode(bytes));
+        spawn(async move {
+            match js::ask::<String>("save", file).await {
+                Some(done) if done.is_empty() => {}
+                Some(done) => self.done(done),
+                None => self.toast(Tone::Bad, "The file could not be saved on this device."),
+            }
+        });
     }
 
     pub fn copy(self, text: String, what: &'static str) {

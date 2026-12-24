@@ -1,4 +1,4 @@
-// Browser features that Dioxus has no API for. Installed once as `window.evalora`.
+// Web view features that Dioxus has no API for. Installed once as `window.evalora`.
 // Every function that keeps running registers a stop function under a name, and
 // `evalora.stop(name)` ends it. `bridge` is Dioxus' channel to the Rust side.
 if (!window.evalora) {
@@ -25,7 +25,7 @@ if (!window.evalora) {
   });
   const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
   const reason = (error) => ({
-    NotAllowedError: "Access was blocked. Allow it in your browser's site settings, then try again.",
+    NotAllowedError: "Access was blocked. Allow it for Evalora in the system's privacy settings, then try again.",
     NotFoundError: "No device was found. Connect one and try again.",
     NotReadableError: "Another program is using the device. Close it and try again.",
   })[error?.name] ?? "The device could not be started.";
@@ -121,8 +121,8 @@ if (!window.evalora) {
   };
 
   const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  /** The browser's own speech recognition, used when the server has no provider. */
-  const recognize = (language, onText, onStart) => {
+  /** The web view's own speech recognition, used when the server has no provider. Most have none. */
+  const recognize = (language, onText, onStart, onFail) => {
     if (!Recognition) return null;
     const recognition = new Recognition();
     let stopped = false;
@@ -135,7 +135,12 @@ if (!window.evalora) {
       }
     };
     recognition.onend = () => { if (!stopped) setTimeout(() => { if (!stopped) try { recognition.start(); } catch { /* already running */ } }, 300); };
-    recognition.onerror = (event) => { if (event.error === "not-allowed" || event.error === "service-not-allowed") stopped = true; };
+    recognition.onerror = ({ error }) => {
+      // Silence is normal. Anything else would fail again the same way.
+      if (stopped || error === "no-speech" || error === "aborted") return;
+      stopped = true;
+      onFail();
+    };
     recognition.start();
     return () => { stopped = true; recognition.stop(); };
   };
@@ -154,7 +159,21 @@ if (!window.evalora) {
     };
   };
 
+  /** Android's activity, in `MainActivity.kt`. Nothing listens on the other systems. */
+  const tellAndroid = (message) => window.evaloraApp?.postMessage(JSON.stringify(message));
+
   window.evalora = {
+    /** What the system hands to the app. Android's activity sends these events. */
+    system: async (bridge) => {
+      const link = ({ detail }) => post(bridge, { link: detail });
+      const back = () => post(bridge, "back");
+      window.addEventListener("evalora-link", link);
+      window.addEventListener("evalora-back", back);
+      tellAndroid({ do: "ready" });
+      await until("system", () => { window.removeEventListener("evalora-link", link); window.removeEventListener("evalora-back", back); });
+    },
+    leave: () => tellAndroid({ do: "leave" }),
+
     stop: (name) => { const stop = running.get(name); running.delete(name); stop?.(); },
 
     modal: (id) => { const dialog = document.getElementById(id); if (dialog && !dialog.open) dialog.showModal(); },
@@ -169,19 +188,25 @@ if (!window.evalora) {
     set: (key, value) => {
       try { value === null ? localStorage.removeItem(`evalora.${key}`) : localStorage.setItem(`evalora.${key}`, value); } catch { /* storage is off */ }
     },
-    /** Per tab, so an interview in progress survives a reload but not the tab. */
-    getTab: (key) => { try { return sessionStorage.getItem(`evalora.${key}`); } catch { return null; } },
-    setTab: (key, value) => {
-      try { value === null ? sessionStorage.removeItem(`evalora.${key}`) : sessionStorage.setItem(`evalora.${key}`, value); } catch { /* storage is off */ }
-    },
 
     copy: async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } },
-    save: (name, type, data) => {
+    /** Hands a file to the person. Resolves to where it went, or null. */
+    save: async (name, type, data) => {
+      if (window.evaloraApp) {
+        const answer = new Promise((resolve) => { evaloraApp.onmessage = ({ data }) => resolve(data); });
+        tellAndroid({ do: "save", name, type, data });
+        return await answer === "saved" ? "Saved to your Downloads folder." : null;
+      }
+      if (/iPhone|iPad/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1)) {
+        const files = [new File([bytes(data)], name, { type })];
+        try { await navigator.share({ files }); return ""; } catch (problem) { return problem.name === "AbortError" ? "" : null; }
+      }
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([bytes(data)], { type }));
       link.download = name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      return "Saved to your Downloads folder.";
     },
     play: (id, type, data) => {
       const player = document.getElementById(id);
@@ -195,7 +220,7 @@ if (!window.evalora) {
     openMedia: async (video, audio) => {
       const have = (kind) => media.stream?.getTracks().some((t) => t.kind === kind && t.readyState === "live") ?? false;
       let error = "";
-      if (!navigator.mediaDevices) error = "This page needs HTTPS to use the camera or microphone.";
+      if (!navigator.mediaDevices) error = "This device doesn't offer a camera or microphone to apps.";
       else if ((video && !have("video")) || (audio && !have("audio"))) {
         evalora.closeMedia();
         const sound = audio && { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
@@ -251,7 +276,8 @@ if (!window.evalora) {
 
     /** The live voice conversation. */
     voice: async (bridge, { url, token, worklet, language, hears }) => {
-      let quiet = false, ending = null, unhear = null;
+      // Someone who muted themselves stays muted when the connection starts again.
+      let quiet = media.stream?.getAudioTracks()[0]?.enabled === false, ending = null, unhear = null;
       const talk = speaker(language, (playing) => { link.send({ type: "playback", playing }); post(bridge, { type: "playback", playing }); });
       const link = socket(url, token, {
         status: (state, again) => post(bridge, { type: "connection", state, again: !!again }),
@@ -266,13 +292,16 @@ if (!window.evalora) {
       begin("voice", () => { ending?.(); unhear?.(); talk.stop(); link.close(); context.close(); });
       if (media.stream?.getAudioTracks().length) {
         if (hears) {
-          await context.audioWorklet.addModule(worklet);
+          // Its text, not its address, because the web views differ in what they load from the app.
+          const module = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
+          await context.audioWorklet.addModule(module);
+          URL.revokeObjectURL(module);
           const capture = new AudioWorkletNode(context, "capture", { numberOfOutputs: 0 });
           capture.port.onmessage = ({ data }) => { if (!quiet) link.send(data); };
           context.createMediaStreamSource(media.stream).connect(capture);
           context.resume();
         } else {
-          unhear = recognize(language, (content) => { if (!quiet) link.send({ type: "text", content }); }, () => { talk.stop(); link.send({ type: "interrupt" }); });
+          unhear = recognize(language, (content) => { if (!quiet) link.send({ type: "text", content }); }, () => { talk.stop(); link.send({ type: "interrupt" }); }, () => post(bridge, { type: "unheard" }));
           if (!unhear) post(bridge, { type: "unheard" });
         }
       }
@@ -285,7 +314,7 @@ if (!window.evalora) {
     /** Records in separate files, so losing the connection loses at most one. */
     record: async (bridge, { video, seconds }) => {
       const type = recorderType(video ? ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"] : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
-      if (!type || !media.stream) return post(bridge, { error: "This browser cannot record." });
+      if (!type || !media.stream) return post(bridge, { error: "This device can't record." });
       let on = true, recorder;
       begin("record", () => { on = false; if (recorder?.state === "recording") recorder.stop(); });
       const tracks = media.stream.getTracks().filter((track) => video || track.kind === "audio");
@@ -360,7 +389,7 @@ if (!window.evalora) {
       await until("observe", () => { drop(); link.close(); });
     },
 
-    /** Reports what the browser can see. It cannot see intent. */
+    /** Reports what the web view can see. It cannot see intent. */
     monitor: async (bridge, { fullscreen }) => {
       const report = (kind, detail = "") => post(bridge, { kind, detail });
       const listeners = new AbortController();
@@ -377,12 +406,13 @@ if (!window.evalora) {
     fullscreen: async () => { try { await document.documentElement.requestFullscreen(); return true; } catch { return false; } },
     leaveFullscreen: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); },
 
-    /** Records one spoken answer. Sends the audio, or text when the browser recognizes speech itself. */
+    /** Records one spoken answer. Sends the audio, or text when the web view recognizes speech itself. */
     dictate: async (bridge, { language, hears }) => {
       if (!hears) {
         const words = [];
-        const end = recognize(language, (text) => { words.push(text); post(bridge, { heard: words.join(" ") }); }, () => {});
-        if (!end) return post(bridge, { error: "This browser has no speech recognition. Type your answer, or add a speech provider in Project Settings." });
+        const fail = () => post(bridge, { error: "Speaking needs a speech provider, which you can add in Project Settings. Type your answer instead." });
+        const end = recognize(language, (text) => { words.push(text); post(bridge, { heard: words.join(" ") }); }, () => {}, fail);
+        if (!end) return fail();
         begin("dictate", end);
         await commands(bridge, () => true);
         evalora.stop("dictate");

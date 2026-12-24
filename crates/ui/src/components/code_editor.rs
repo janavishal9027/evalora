@@ -52,7 +52,7 @@ struct Note {
     failed: bool,
 }
 
-/// Give it a `key` that changes when `code` should be replaced from outside.
+/// Put it in a `Fresh` when `code` should be replaced from outside.
 #[component]
 pub fn CodeEditor(
     code: Signal<String>,

@@ -167,7 +167,7 @@ string_enum!(ProviderKind {
     OpenAiCompatible = "openai_compatible", "OpenAI-compatible";
 });
 string_enum!(
-    /// Integrity signals. They describe what the browser saw, not intent.
+    /// Integrity signals. They describe what the app saw, not intent.
     IntegrityEvent {
         PageHidden = "page_hidden", "Switched tab or minimized";
         FocusLost = "focus_lost", "Window lost focus";

@@ -41,7 +41,7 @@ async fn refresh_tokens_rotate_and_detect_replay(pool: PgPool) {
     let World { db, pool, user, .. } = World::new(pool).await;
     let family = db.start_refresh_family(user, token(b"one")).await.unwrap();
     assert_eq!(db.rotate_refresh(b"one", token(b"two")).await.unwrap(), Rotation::Rotated { user, family });
-    // Two tabs racing within the grace period both succeed.
+    // Two windows racing within the grace period both succeed.
     assert_eq!(db.rotate_refresh(b"one", token(b"two-b")).await.unwrap(), Rotation::Rotated { user, family });
     assert_eq!(db.devices(user).await.unwrap().len(), 1);
     assert!(db.is_family_active(user, family).await.unwrap());
@@ -71,12 +71,16 @@ async fn changing_a_password_signs_out_other_devices(pool: PgPool) {
 async fn one_time_tokens_work_once_and_for_one_purpose(pool: PgPool) {
     let World { db, user, .. } = World::new(pool).await;
     let hour = Duration::hours(1);
-    db.create_one_time_token(user, OneTimePurpose::ResetPassword, b"t", hour, &mail()).await.unwrap();
+    db.create_one_time_token(user, OneTimePurpose::ResetPassword, b"t", hour, Some(&mail())).await.unwrap();
     assert_eq!(db.consume_one_time_token(OneTimePurpose::VerifyEmail, b"t").await.unwrap(), None);
     assert_eq!(db.consume_one_time_token(OneTimePurpose::ResetPassword, b"t").await.unwrap(), Some(user));
     assert_eq!(db.consume_one_time_token(OneTimePurpose::ResetPassword, b"t").await.unwrap(), None);
-    db.create_one_time_token(user, OneTimePurpose::ResetPassword, b"old", -hour, &mail()).await.unwrap();
+    db.create_one_time_token(user, OneTimePurpose::ResetPassword, b"old", -hour, Some(&mail()))
+        .await
+        .unwrap();
     assert_eq!(db.consume_one_time_token(OneTimePurpose::ResetPassword, b"old").await.unwrap(), None);
+    db.create_one_time_token(user, OneTimePurpose::AppSignIn, b"app", hour, None).await.unwrap();
+    assert_eq!(db.consume_one_time_token(OneTimePurpose::AppSignIn, b"app").await.unwrap(), Some(user));
 
     let queued = db.claim_mail(10).await.unwrap();
     assert_eq!(queued.len(), 2);

@@ -20,8 +20,8 @@ use super::builder::kind_icon;
 use super::session::{ExecutionView, Transcript};
 use crate::api::{Body, Failure, Outcome};
 use crate::components::{
-    Badge, Button, CodeBlock, CodeEditor, Confirm, Empty, Glyph, Icon, LinkButton, Look, Notice, Problem,
-    Shade, Spinner, Whiteboard, known_language, use_id,
+    Badge, Button, CodeBlock, CodeEditor, Confirm, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice,
+    Problem, Shade, Spinner, Whiteboard, known_language, use_id,
 };
 use crate::js;
 use crate::route::Route;
@@ -29,7 +29,8 @@ use crate::shell::{Logo, Splash};
 use crate::state::{Action, App, Tone, use_action, use_app};
 
 /// Loaded by an audio worklet, which cannot read minified module wrappers.
-const CAPTURE: Asset = asset!("/assets/capture.js", AssetOptions::js().with_minify(false));
+/// Runs on the audio thread, which loads it separately from the other scripts.
+const CAPTURE: &str = include_str!("../capture.js");
 /// Losing the connection loses at most this much of a recording.
 const SEGMENT_SECONDS: u32 = 60;
 const TRANSCRIPT: &str = "live-transcript";
@@ -37,9 +38,11 @@ const TRANSCRIPT: &str = "live-transcript";
 #[component]
 pub fn LiveRoom() -> Element {
     let app = use_app();
+    let mut attempt = use_signal(|| 0_u32);
     let found = use_resource(move || async move {
-        let token = js::ask::<Option<String>>("getTab", ["live"]).await.flatten()?;
-        let back = js::ask::<Option<String>>("getTab", ["live.back"]).await.flatten().unwrap_or_default();
+        attempt();
+        let token = js::ask::<Option<String>>("get", ["live"]).await.flatten()?;
+        let back = js::ask::<Option<String>>("get", ["live.back"]).await.flatten().unwrap_or_default();
         let session = app.api.live::<LiveSession>(Method::GET, "/live", Some(&token), Body::Empty).await;
         Some((token, back, session))
     });
@@ -48,14 +51,24 @@ pub fn LiveRoom() -> Element {
         None => rsx! { Splash {} },
         Some(Some((token, back, Ok(session)))) => rsx! { Room { token, back, session } },
         Some(result) => {
-            let text = match result {
-                Some((_, _, Err(failure))) if failure.code != "unauthorized" => failure.message,
-                _ => "Open your invitation or interview link again to start or continue.".to_owned(),
-            };
+            // Without a connection the interview is still there. Without a valid token it is not.
+            let problem = result.and_then(|(_, _, session)| session.err());
+            let problem = problem.filter(|failure| failure.code != "unauthorized");
+            if problem.is_none() {
+                js::tell("set", ("live", ()));
+            }
             rsx! {
                 document::Title { "Interview · Evalora" }
                 main { class: "mx-auto max-w-lg px-4 py-24",
-                    Empty { icon: Icon::Interviews, title: "No interview is open in this tab", text }
+                    if let Some(failure) = problem {
+                        Empty { icon: Icon::Interviews, title: "Your interview could not be loaded", text: failure.message,
+                            Button { icon: Icon::Refresh, onclick: move |_| attempt += 1, "Try again" }
+                        }
+                    } else {
+                        Empty { icon: Icon::Interviews, title: "No interview is open", text: "Open your invitation or interview link again to start or continue.",
+                            LinkButton { to: Route::OpenLink {}, look: Look::Secondary, "Open a link" }
+                        }
+                    }
                 }
             }
         }
@@ -175,9 +188,9 @@ impl Talk {
                     }
                     TurnAction::Reply => json!({ "type": "text", "content": content }),
                 };
-                return voice.send(message).map_err(|_| {
-                    Failure::new("The voice connection was lost. Reload the page to continue.")
-                });
+                return voice
+                    .send(message)
+                    .map_err(|_| Failure::new("The voice connection was lost. Send your answer again."));
             }
             self.thinking.set(true);
             self.said.set(content.clone());
@@ -301,7 +314,7 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
                 js::stop(name);
             }
             js::tell("leaveFullscreen", ());
-            js::tell("setTab", ("live", ()));
+            js::tell("set", ("live", ()));
             spawn(async move {
                 while recording() {
                     js::sleep(200).await;
@@ -319,7 +332,7 @@ fn Room(token: String, back: String, session: LiveSession) -> Element {
         } else if !joined() {
             Lobby { talk, onjoin: move |have| { devices.set(have); joined.set(true); } }
         } else {
-            Stage { talk, recording: recording(), outside, observers: observers() }
+            Stage { talk, recording: recording(), outside, observers: observers(), onreconnect: move |()| { spawn(converse(talk)); } }
         }
     }
 }
@@ -334,24 +347,33 @@ async fn converse(mut talk: Talk) {
     let mut eval = js::open(
         "voice",
         [json!({
-            "url": app.api.socket_url("/live/voice"), "token": &*token, "worklet": CAPTURE.to_string(),
+            "url": app.api.socket_url("/live/voice"), "token": &*token, "worklet": CAPTURE,
             "language": language, "hears": hears,
         })],
     );
     talk.voice.set(Some(eval));
     while let Ok(message) = eval.recv::<Heard>().await {
         match message {
-            Heard::State { session } => talk.update(*session),
+            Heard::State { session } => {
+                talk.update(*session);
+                // A spoken answer can move the interview on before the screen's answer is saved.
+                spawn(async move {
+                    if let Err(failure) = talk.flush().await {
+                        app.fail(&failure);
+                    }
+                });
+            }
             Heard::Connection { state, again } => {
                 if again {
                     talk.note(IntegrityEvent::Reconnected, "");
                 }
-                if state == "offline" {
-                    // Typing still works without the socket.
-                    talk.voice.set(None);
-                    talk.thinking.set(false);
-                }
+                let offline = state == "offline";
                 talk.connection.set(if state == "online" { String::new() } else { state });
+                if offline {
+                    // Typing still works without the socket, and a button starts this again.
+                    js::stop("voice");
+                    break;
+                }
             }
             Heard::Playback { playing } => talk.speaking.set(playing),
             Heard::SpeechStarted => talk.hearing.set(true),
@@ -372,7 +394,7 @@ async fn converse(mut talk: Talk) {
                 talk.follow();
             }
             Heard::Unheard => {
-                app.toast(Tone::Bad, "This browser can't turn speech into text. Type your answers instead.")
+                app.toast(Tone::Bad, "Your interviewer can't hear you here. Type your answers instead.")
             }
             Heard::Error { message } => {
                 talk.hearing.set(false);
@@ -383,6 +405,9 @@ async fn converse(mut talk: Talk) {
         }
     }
     talk.voice.set(None);
+    talk.thinking.set(false);
+    talk.hearing.set(false);
+    talk.speaking.set(false);
 }
 
 #[derive(Default, Deserialize)]
@@ -456,7 +481,7 @@ async fn watch(talk: Talk, mut outside: Signal<bool>) {
     }
 }
 
-/// Checks devices before the interview. Joining needs a click, or browsers block sound.
+/// Checks devices before the interview. Joining needs a click, or web views block sound.
 #[component]
 fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
     let session = talk.session.read();
@@ -543,7 +568,13 @@ fn Lobby(talk: Talk, onjoin: EventHandler<Devices>) -> Element {
 }
 
 #[component]
-fn Stage(talk: Talk, recording: bool, outside: Signal<bool>, observers: u32) -> Element {
+fn Stage(
+    talk: Talk,
+    recording: bool,
+    outside: Signal<bool>,
+    observers: u32,
+    onreconnect: EventHandler<()>,
+) -> Element {
     let app = use_app();
     let mut outside = outside;
     let mut leaving = use_signal(|| false);
@@ -569,7 +600,11 @@ fn Stage(talk: Talk, recording: bool, outside: Signal<bool>, observers: u32) -> 
                         Badge { shade: Shade::Accent, icon: Icon::Eye, "The team is watching" }
                     }
                     if !connection.is_empty() {
-                        Badge { shade: Shade::Warn, icon: Icon::Refresh, if connection == "offline" { "Voice offline" } else { "Connecting…" } }
+                        if connection == "offline" {
+                            Button { look: Look::Secondary, small: true, icon: Icon::Refresh, onclick: move |_| onreconnect.call(()), "Reconnect voice" }
+                        } else {
+                            Badge { shade: Shade::Warn, icon: Icon::Refresh, "Connecting…" }
+                        }
                     }
                     if outside() {
                         Button {
@@ -601,7 +636,9 @@ fn Stage(talk: Talk, recording: bool, outside: Signal<bool>, observers: u32) -> 
                         if let Some(question) = question {
                             QuestionCard { question: question.clone() }
                             if let Some(question) = on_screen {
-                                Workspace { key: "{question.id}", talk, question, saved: session.answer.clone().unwrap_or_default() }
+                                Fresh { on: "{question.id}",
+                                    Workspace { talk, question, saved: session.answer.clone().unwrap_or_default() }
+                                }
                             }
                         }
                     }
@@ -1001,9 +1038,9 @@ fn Finished(talk: Talk, back: String, saving: bool) -> Element {
                 "Your answers were sent to {session.interview.organization}. An AI prepares a report, and people there decide what happens next."
             }
             if saving {
-                p { class: "mt-6 flex items-center gap-2 text-soft", role: "status", Spinner {} "Saving the end of your recording. Keep this page open." }
+                p { class: "mt-6 flex items-center gap-2 text-soft", role: "status", Spinner {} "Saving the end of your recording. Keep Evalora open." }
             } else {
-                p { class: "mt-6 text-soft", "You can close this page." }
+                p { class: "mt-6 text-soft", "You can close Evalora." }
             }
             if let Some(route) = preview {
                 LinkButton { to: route, look: Look::Secondary, class: "mt-6", "Back to the interview" }

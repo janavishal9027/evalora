@@ -8,7 +8,7 @@ use reqwest::Method;
 use super::interviews::channel_icon;
 use crate::api::{Body, Outcome};
 use crate::components::{
-    Button, Checkbox, Empty, Glyph, Icon, Look, Notice, Problem, Shade, TextInput, count,
+    Button, Checkbox, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice, Problem, Shade, TextInput, count,
 };
 use crate::js;
 use crate::route::Route;
@@ -17,12 +17,12 @@ use crate::state::{use_action, use_app};
 
 #[component]
 pub fn PublicStart(slug: String) -> Element {
-    rsx! { Start { key: "{slug}", path: "/public/interviews/{slug}", back: "/i/{slug}", invited: false } }
+    rsx! { Fresh { on: "{slug}", Start { path: "/public/interviews/{slug}", back: "/i/{slug}", invited: false } } }
 }
 
 #[component]
 pub fn InvitedStart(token: String) -> Element {
-    rsx! { Start { key: "{token}", path: "/public/invitations/{token}", back: "/invite/{token}", invited: true } }
+    rsx! { Fresh { on: "{token}", Start { path: "/public/invitations/{token}", back: "/invite/{token}", invited: true } } }
 }
 
 #[component]
@@ -33,13 +33,13 @@ fn Start(path: String, back: String, invited: bool) -> Element {
         let path = source.clone();
         async move { app.api.live::<PublicInterview>(Method::GET, &path, None, Body::Empty).await }
     });
-    // An interview that this tab already started, for example before a reload.
+    // An interview that was already started. Phones close apps in the background.
     let here = back.clone();
     let unfinished = use_resource(move || {
         let here = here.clone();
         async move {
-            let from = js::ask::<Option<String>>("getTab", ["live.back"]).await.flatten();
-            from == Some(here) && js::ask::<Option<String>>("getTab", ["live"]).await.flatten().is_some()
+            let from = js::ask::<Option<String>>("get", ["live.back"]).await.flatten();
+            from == Some(here) && js::ask::<Option<String>>("get", ["live"]).await.flatten().is_some()
         }
     });
     let loaded: Option<Outcome<PublicInterview>> = interview.read().clone();
@@ -48,7 +48,9 @@ fn Start(path: String, back: String, invited: bool) -> Element {
         Some(Err(failure)) => rsx! {
             document::Title { "Interview · Evalora" }
             main { class: "mx-auto max-w-lg px-4 py-24",
-                Empty { icon: Icon::Link, title: "This interview can't be opened", text: "{failure.message} Ask the person who sent you the link for a new one." }
+                Empty { icon: Icon::Link, title: "This interview can't be opened", text: "{failure.message} Ask the person who sent you the link for a new one.",
+                    LinkButton { to: Route::OpenLink {}, look: Look::Secondary, "Open another link" }
+                }
             }
         },
         Some(Ok(interview)) => {
@@ -82,15 +84,15 @@ fn Welcome(
         event.prevent_default();
         let (path, back) = (path.clone(), back.clone());
         if fullscreen {
-            // Browsers allow this only right after a click.
+            // Web views allow this only right after a click.
             js::tell("fullscreen", ());
         }
         action.run(async move {
             let body = Body::json(&*form.peek());
             let access: SessionAccess =
                 app.api.live(Method::POST, &format!("{path}/sessions"), None, body).await?;
-            js::ask::<()>("setTab", ("live", access.token)).await;
-            js::ask::<()>("setTab", ("live.back", back)).await;
+            js::ask::<()>("set", ("live", access.token)).await;
+            js::ask::<()>("set", ("live.back", back)).await;
             navigator.push(Route::LiveRoom {});
             Ok(())
         });
@@ -165,7 +167,7 @@ fn Welcome(
                         li { "Your answers and the transcript, which {interview.organization} can read." }
                         li { "An AI writes a report about your answers. People at {interview.organization} make the decisions." }
                         if value.channel != Channel::Chat {
-                            li { "Your speech is turned into text by a speech service or by your browser." }
+                            li { "Your speech is turned into text by a speech service or by your device." }
                         }
                         if value.channel == Channel::Video {
                             li { "Someone from the team can watch live. You will see a notice while they do." }
@@ -174,7 +176,7 @@ fn Welcome(
                             li { strong { class: "text-ink", if value.channel == Channel::Video { "Your camera and microphone are recorded." } else { "Your microphone is recorded." } } }
                         }
                         if interview.integrity_enabled {
-                            li { strong { class: "text-ink", "Leaving this page, switching windows, pasting text and turning off your camera or microphone are noted" } " with the time, for a person to review." }
+                            li { strong { class: "text-ink", "Leaving the app, switching windows, pasting text and turning off your camera or microphone are noted" } " with the time, for a person to review." }
                         }
                         if fullscreen {
                             li { "The interview opens in full screen. You can leave it, and that is noted." }

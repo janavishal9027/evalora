@@ -1,6 +1,6 @@
 //! The voice conversation over one WebSocket.
 //!
-//! The browser sends 16 kHz mono PCM as binary frames and [`Incoming`] messages
+//! The app sends 16 kHz mono PCM as binary frames and [`Incoming`] messages
 //! as JSON. The server sends [`Outgoing`] messages as JSON, and each `speak` with
 //! `has_audio` is followed by one binary frame of encoded audio.
 
@@ -37,7 +37,7 @@ const NUDGE: &str = "Take your time. If it helps, ask me to repeat the question,
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Incoming {
-    /// Words typed, or recognized by the browser when the server has no speech provider.
+    /// Words typed, or recognized by the device when the server has no speech provider.
     Text {
         content: String,
     },
@@ -47,7 +47,7 @@ enum Incoming {
     Playback {
         playing: bool,
     },
-    /// The candidate spoke over the interviewer, noticed by the browser.
+    /// The candidate spoke over the interviewer, noticed by the app.
     Interrupt,
 }
 
@@ -366,7 +366,7 @@ impl Speech {
             Some(provider) => match provider.synthesize(text).await {
                 Ok(audio) => Some(audio),
                 Err(error) => {
-                    // The browser's own voice takes over for this sentence.
+                    // The device's own voice takes over for this sentence.
                     tracing::warn!(%error, "speech synthesis failed");
                     None
                 }

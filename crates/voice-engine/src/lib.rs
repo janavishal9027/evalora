@@ -1,6 +1,6 @@
 //! Server-side voice processing.
 //!
-//! Browsers stream 16 kHz mono PCM. [`Vad`] turns it into utterances, a
+//! The apps stream 16 kHz mono PCM. [`Vad`] turns it into utterances, a
 //! [`SpeechToText`] provider transcribes them, and [`SentenceSplitter`] feeds the
 //! interviewer's reply to a [`TextToSpeech`] provider one sentence at a time, so
 //! speech starts before the whole reply exists.
@@ -32,7 +32,7 @@ pub enum SpeechError {
     Provider(u16),
 }
 
-/// Encoded audio a browser can play.
+/// Encoded audio a web view can play.
 #[derive(Debug, Clone)]
 pub struct Audio {
     pub bytes: Bytes,

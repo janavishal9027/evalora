@@ -28,11 +28,18 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-/// Browsers leave this empty: their refresh token travels in an `HttpOnly` cookie.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct RefreshRequest {
-    #[serde(default)]
-    pub refresh_token: Option<String>,
+    pub refresh_token: String,
+}
+
+/// Finishes signing in with Google or GitHub.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CodeRequest {
+    /// From the link that the browser returned to.
+    pub code: String,
+    /// The secret whose SHA-256 started the sign-in.
+    pub verifier: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -40,9 +47,8 @@ pub struct TokenResponse {
     pub access_token: String,
     /// Seconds until the access token expires.
     pub expires_in: i64,
-    /// Present only for native clients, which have no cookie jar.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh_token: Option<String>,
+    /// Exchange it once for new tokens. It works for 30 days.
+    pub refresh_token: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -112,7 +118,7 @@ impl UpdateProfile {
     }
 }
 
-/// A signed-in browser or device.
+/// A signed-in device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Device {
     pub id: Uuid,

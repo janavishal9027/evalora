@@ -18,7 +18,7 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
     (
         "How do voice interviews hear and speak?",
-        "With speech models from a provider when you set them. Otherwise Evalora uses the browser's own speech features, which Chrome, Edge and Safari have and Firefox lacks. Candidates can always type instead.",
+        "With speech models from your AI provider. Without one, the interviewer can still speak with the voice built into Windows, iPhone or iPad, but can't hear answers, so candidates type them.",
     ),
     (
         "Who decides after an interview?",
@@ -26,7 +26,7 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
     (
         "What does integrity monitoring see?",
-        "Only what a browser reports: switching tabs, losing focus, pasting, leaving full screen, and device changes. It can't see a second screen or another person, and it doesn't prove cheating. Candidates are told about it and must agree before they start.",
+        "Only what the app can notice: switching to another app, losing focus, pasting, leaving full screen, and device changes. It can't see a second screen or another person, and it doesn't prove cheating. Candidates are told about it and must agree before they start.",
     ),
     (
         "Can other programs use Evalora?",

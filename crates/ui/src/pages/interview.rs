@@ -15,8 +15,8 @@ use super::new_interview::describe_field;
 use super::sessions::SessionTable;
 use crate::api::{Failure, with_query};
 use crate::components::{
-    Badge, Button, Card, Checkbox, Confirm, Dialog, Empty, Glyph, Icon, Look, Menu, MenuItem, Notice, PAGE,
-    PageHeader, Pager, Problem, SearchBox, Shade, Shaded, Switch, Tabs, TextInput, date, tab as tab_,
+    Badge, Button, Card, Checkbox, Confirm, Dialog, Empty, Fresh, Glyph, Icon, Look, Menu, MenuItem, Notice,
+    PAGE, PageHeader, Pager, Problem, SearchBox, Shade, Shaded, Switch, Tabs, TextInput, date, tab as tab_,
 };
 use crate::js;
 use crate::route::Route;
@@ -26,7 +26,7 @@ use crate::state::{Fetch, use_action, use_app, use_fetch};
 pub fn InterviewPage(id: ReadSignal<Uuid>, tab: ReadSignal<String>) -> Element {
     let interview = use_fetch::<Interview>(move || format!("/interviews/{id}"));
     interview.view(move |value| {
-        rsx! { Editor { key: "{value.id}", interview: value, fetch: interview, tab } }
+        rsx! { Fresh { on: "{value.id}", Editor { interview: value, fetch: interview, tab } } }
     })
 }
 
@@ -169,8 +169,8 @@ fn PreviewButton(id: Uuid, channels: Vec<Channel>) -> Element {
                         let start = StartSession { name: String::new(), email: String::new(), channel, consent: true };
                         match app.api.post::<SessionAccess>(&format!("/interviews/{id}/preview"), &start).await {
                             Ok(access) => {
-                                js::ask::<()>("setTab", ("live", access.token)).await;
-                                js::ask::<()>("setTab", ("live.back", Route::interview(id, "").to_string())).await;
+                                js::ask::<()>("set", ("live", access.token)).await;
+                                js::ask::<()>("set", ("live.back", Route::interview(id, "").to_string())).await;
                                 navigator.push(Route::LiveRoom {});
                             }
                             Err(failure) => app.fail(&failure),

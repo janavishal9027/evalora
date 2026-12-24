@@ -1,6 +1,6 @@
 [package]
 name = "evalora-desktop"
-description = "Evalora desktop client"
+description = "Evalora for Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,3 +18,4 @@ workspace = true
 [dependencies]
 evalora-ui.workspace = true
 dioxus = { workspace = true, features = ["desktop"] }
+tokio = { workspace = true, features = ["io-util"] }

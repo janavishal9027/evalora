@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use evalora_domain::ValidationErrors;
-use evalora_domain::api::{ErrorBody, LiveSession, TokenResponse, TurnRequest};
+use evalora_domain::api::{ErrorBody, LiveSession, RefreshRequest, TokenResponse, TurnRequest};
 use futures::StreamExt;
 use futures::lock::Mutex;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -15,9 +15,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::js;
-
-/// Desktop and mobile have no cookie jar for the refresh token.
-pub const NATIVE: bool = cfg!(not(target_arch = "wasm32"));
 
 /// Why a request failed, in words that can be shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,9 +98,6 @@ impl Api {
         accept: &'static str,
     ) -> Outcome<Response> {
         let mut request = self.client.peek().request(method, self.url(path)).header(ACCEPT, accept);
-        if NATIVE {
-            request = request.header("x-evalora-client", "native");
-        }
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
@@ -222,17 +216,29 @@ impl Api {
         Err(Failure::offline())
     }
 
-    /// Stores the tokens from signing in or renewing.
-    pub fn accept(mut self, tokens: TokenResponse) {
-        self.token.set(Some(tokens.access_token));
-        if let Some(refresh) = tokens.refresh_token {
-            js::tell("set", ("refresh", refresh));
+    /// Points the app at a server. Sign-ins stay with the server they belong to.
+    pub fn connect(mut self, server: String) {
+        js::tell("set", ("server", &server));
+        self.base.set(server);
+        self.token.set(None);
+    }
+
+    /// Keeps the tokens from signing in.
+    pub fn accept(self, tokens: TokenResponse) {
+        self.keep(&self.base.peek(), tokens);
+    }
+
+    fn keep(mut self, server: &str, tokens: TokenResponse) {
+        js::tell("set", (refresh_key(server), tokens.refresh_token));
+        // A slow answer from the previous server is no token for this one.
+        if *self.base.peek() == server {
+            self.token.set(Some(tokens.access_token));
         }
     }
 
-    pub fn forget(mut self) {
-        self.token.set(None);
-        js::tell("set", ("refresh", ()));
+    async fn refresh_request(server: &str) -> Option<RefreshRequest> {
+        let refresh_token = js::ask::<Option<String>>("get", [refresh_key(server)]).await.flatten()?;
+        Some(RefreshRequest { refresh_token })
     }
 
     /// Exchanges the refresh token for a new access token. `Ok(false)` means the
@@ -243,37 +249,47 @@ impl Api {
         if *self.token.peek() != expired {
             return Ok(true);
         }
-        let refresh_token: Option<String> =
-            if NATIVE { js::ask("get", ["refresh"]).await.flatten() } else { None };
-        if NATIVE && refresh_token.is_none() {
-            return Ok(false);
-        }
-        let body = Body::Json(serde_json::json!({ "refresh_token": refresh_token }));
-        match self.live(Method::POST, "/auth/refresh", None, body).await {
+        let server = self.base.peek().clone();
+        let Some(request) = Self::refresh_request(&server).await else { return Ok(false) };
+        match self.live(Method::POST, "/auth/refresh", None, Body::json(&request)).await {
             Ok(tokens) => {
-                self.accept(tokens);
+                self.keep(&server, tokens);
                 Ok(true)
             }
-            Err(failure) if failure.code == "offline" => Err(failure),
-            Err(_) => {
-                self.forget();
+            Err(failure) if failure.code == "unauthorized" => {
+                self.forget(&server);
                 Ok(false)
             }
+            Err(failure) => Err(failure),
         }
     }
 
-    pub async fn sign_out(self) {
-        let refresh_token: Option<String> =
-            if NATIVE { js::ask("get", ["refresh"]).await.flatten() } else { None };
-        let body = Body::Json(serde_json::json!({ "refresh_token": refresh_token }));
-        let _: Outcome<()> = self.live(Method::POST, "/auth/logout", None, body).await;
-        self.forget();
+    fn forget(mut self, server: &str) {
+        self.token.set(None);
+        js::tell("set", (refresh_key(server), ()));
     }
+
+    pub async fn sign_out(self) {
+        let server = self.base.peek().clone();
+        if let Some(request) = Self::refresh_request(&server).await {
+            let _: Outcome<()> = self.live(Method::POST, "/auth/logout", None, Body::json(&request)).await;
+        }
+        self.forget(&server);
+    }
+}
+
+fn refresh_key(server: &str) -> String {
+    format!("refresh.{server}")
+}
+
+/// Shown in the list of signed-in devices.
+fn client_name() -> String {
+    format!("Evalora/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
 }
 
 #[cfg(not(target_os = "android"))]
 fn client() -> Client {
-    Client::new()
+    Client::builder().user_agent(client_name()).build().unwrap_or_default()
 }
 
 /// The default client asks Android's certificate store, which works only with a
@@ -284,13 +300,13 @@ fn client() -> Client {
 }
 
 /// Trusts Mozilla's root certificates, compiled into the app.
-#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+#[cfg(any(target_os = "android", test))]
 fn with_bundled_roots() -> reqwest::Result<Client> {
     let roots: reqwest::Result<Vec<_>> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .map(|certificate| reqwest::Certificate::from_der(certificate))
         .collect();
-    Client::builder().tls_certs_only(roots?).build()
+    Client::builder().user_agent(client_name()).tls_certs_only(roots?).build()
 }
 
 async fn read<T: DeserializeOwned>(response: Response) -> Outcome<T> {
@@ -298,19 +314,11 @@ async fn read<T: DeserializeOwned>(response: Response) -> Outcome<T> {
     // Empty answers read as `()`.
     let text = if text.is_empty() { "null" } else { &text };
     serde_json::from_str(text).map_err(|_| {
-        Failure::new(
-            "The server sent an answer this version of the app can't read. Update or reload the app.",
-        )
+        Failure::new("The server sent an answer this version of the app can't read. Update the app.")
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-fn default_base() -> String {
-    web_sys::window().and_then(|window| window.location().origin().ok()).unwrap_or_default()
-}
-
-/// Installed apps ask for the server on first use. This is only the suggestion.
-#[cfg(not(target_arch = "wasm32"))]
+/// Until a link or a person names a server.
 fn default_base() -> String {
     option_env!("EVALORA_SERVER_URL").unwrap_or("http://localhost:8080").to_owned()
 }

@@ -17,8 +17,8 @@ use uuid::Uuid;
 use super::builder::kind_icon;
 use crate::api::{Body, Failure, Outcome, with_query};
 use crate::components::{
-    Badge, Button, Dialog, Glyph, Icon, LinkButton, Look, Notice, Problem, ScoreRing, SearchBox, Shade,
-    TextArea, count, score_text,
+    Badge, Button, Dialog, Fresh, Glyph, Icon, LinkButton, Look, Notice, Problem, ScoreRing, SearchBox,
+    Shade, TextArea, count, score_text,
 };
 use crate::js;
 use crate::route::Route;
@@ -33,7 +33,7 @@ pub fn PracticeRoom(id: ReadSignal<Uuid>) -> Element {
             main { class: "mx-auto max-w-xl px-4 py-20", {practice.view(|_| rsx! { Splash {} })} }
         };
     };
-    rsx! { Room { key: "{detail.summary.id}", practice, detail } }
+    rsx! { Fresh { on: "{detail.summary.id}", Room { practice, detail } } }
 }
 
 /// The best attempt so far at a question.
@@ -55,10 +55,6 @@ fn Room(practice: Fetch<PracticeDetail>, detail: PracticeDetail) -> Element {
     let mut index = use_signal(|| {
         let answered = |question: &LiveQuestion| detail.attempts.iter().any(|a| a.question_id == question.id);
         detail.questions.iter().position(|question| !answered(question)).unwrap_or(0)
-    });
-    use_drop(|| {
-        js::stop("dictate");
-        js::stop("say");
     });
     let total = detail.questions.len();
     let position = index().min(total.saturating_sub(1));
@@ -126,13 +122,17 @@ fn Room(practice: Fetch<PracticeDetail>, detail: PracticeDetail) -> Element {
             }
             div { class: "grid min-h-0 flex-1 overflow-y-auto lg:grid-cols-[1fr_24rem] lg:overflow-hidden",
                 section { class: "flex min-h-0 flex-col lg:overflow-hidden", "aria-label": "Question and answers",
-                    Attempts { key: "{question.id}", practice, detail: detail.clone(), question: question.clone(), attempts,
-                        onnext: move |()| if index() + 1 < total { index.set(index() + 1) },
-                        is_last: position + 1 == total,
+                    Fresh { on: "{question.id}",
+                        Attempts { practice, detail: detail.clone(), question: question.clone(), attempts,
+                            onnext: move |()| if index() + 1 < total { index.set(index() + 1) },
+                            is_last: position + 1 == total,
+                        }
                     }
                 }
                 aside { class: "border-t border-line bg-surface/40 p-4 lg:overflow-y-auto lg:border-t-0 lg:border-l", "aria-label": "Suggested answer",
-                    Suggestion { key: "{question.id}", id, question, available: detail.coaching_available }
+                    Fresh { on: "{question.id}",
+                        Suggestion { id, question, available: detail.coaching_available }
+                    }
                 }
             }
         }
@@ -152,6 +152,10 @@ fn Attempts(
     let sending = use_action();
     let mut text = use_signal(String::new);
     let mut from_bank = use_signal(|| false);
+    use_drop(|| {
+        js::stop("dictate");
+        js::stop("say");
+    });
     let (id, question_id, org) = (detail.summary.id, question.id, detail.organization_id);
     let list = format!("attempts-{question_id}");
     let voice = detail.summary.channel == Channel::Voice;

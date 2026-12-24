@@ -1,13 +1,12 @@
 # Architecture
 
-Evalora is a modular monolith: one server binary, one PostgreSQL database, and one shared Dioxus application compiled for web, Windows and Android.
+Evalora is a modular monolith: one server binary, one PostgreSQL database, and one shared Dioxus application compiled for Windows, Android and iOS.
 
 ```mermaid
 flowchart LR
   subgraph Clients["Dioxus client (crates/ui)"]
-    Web[apps/web]
-    Desktop[apps/desktop]
-    Mobile[apps/mobile]
+    Desktop["apps/desktop: Windows"]
+    Mobile["apps/mobile: Android, iOS"]
   end
   subgraph Server["apps/server"]
     API["api: Axum REST + WebSocket"]
@@ -35,7 +34,7 @@ flowchart LR
 
 | Crate | Responsibility | May depend on |
 |---|---|---|
-| `domain` | Enums, RBAC, session state machine, scoring, templates, whiteboard model, API types. No I/O; compiles to WASM | nothing internal |
+| `domain` | Enums, RBAC, session state machine, scoring, templates, whiteboard model, API types. No I/O; compiles for the phones too | nothing internal |
 | `security` | Argon2id, JWT, token hashing, AES-256-GCM, outbound URL checks | `domain` |
 | `database` | Pool, migrations, repositories. All SQL lives here | `domain` |
 | `ai` | `ChatModel` trait, OpenAI-compatible, Gemini and Claude providers, retry and fallback | nothing internal |
@@ -45,8 +44,8 @@ flowchart LR
 | `storage` | Recordings and resumes on disk or S3 | nothing internal |
 | `notify` | Email providers and templates | nothing internal |
 | `code-runner` | Client for the isolated code sandbox | `domain` |
-| `api` | Routing, authentication, handlers, WebSockets, OpenAPI, worker | all of the above |
-| `ui` | Design system, screens, API client, browser interop | `domain` |
+| `api` | Routing, authentication, handlers, WebSockets, OpenAPI, worker, the pages behind links | all of the above |
+| `ui` | Design system, screens, API client, web view interop | `domain` |
 
 The brief suggested separate `core`, `shared`, `question-engine`, `evaluation-engine`, `speech-engine`, `video-engine` and `notification-engine` crates. Those responsibilities are here, but merged where splitting would have produced crates with one or two types: questions and evaluation share the interview engine's prompts, speech is part of voice, and video is browser media plus recording storage.
 
@@ -64,18 +63,33 @@ Routes are declared once, in each route file's `endpoints()` list. The same list
 
 ## Interface
 
-`crates/ui` is one client-side application. `apps/web`, `apps/desktop` and `apps/mobile` only start it.
+`crates/ui` is one application. `apps/desktop` and `apps/mobile` start it and add what only their system has.
 
 | Part | What it does |
 |---|---|
 | `api.rs` | HTTP client. Holds the access token in memory and renews it once for all waiting requests |
 | `state.rs` | Signed-in person, selected organization and project, and the hooks that load and save data |
-| `browser.js`, `js.rs` | The only bridge to browser features (see [Browser interop](#browser-interop)) |
+| `links.rs` | Follows links from emails, on every platform (see [Links](#links)) |
+| `browser.js`, `js.rs` | The only bridge to web view features (see [Web view interop](#web-view-interop)) |
 | `components/` | The design system: controls, dialogs, charts, whiteboard, code editor |
 | `pages/` | One file for each screen |
 | `tailwind.css` | Colour, type, spacing, radius and shadow tokens for the dark and light themes |
 
 Candidates have no entry of their own in the navigation the brief defines, so they are a tab on the Sessions page. Screens hide controls the role can't use, but the server always checks again.
+
+## Links
+
+Emails and messages contain web addresses, such as `https://evalora.example.com/invite/…`, because mail programs don't make other links clickable. The server answers them with a small page (`pages.rs`) and no scripts. Its button opens `evalora://open?link=<the address>`, which the system hands to the app.
+
+| Platform | How the link arrives |
+|---|---|
+| Windows | The installer registers `evalora://` (`installer/links.nsh`). Windows starts the program with the link. If a window is already open, `instance.rs` passes the link to it through a named pipe and ends |
+| Android | The manifest registers it. `MainActivity.kt` gives the link to the page, for a new or a running app |
+| iOS | `dx` registers it. The event loop reports it to `apps/mobile` |
+
+Where that fails, people can paste the address into **Open a link** in the app. An address also tells the app which server to use. If that is not the server the person used before, the app asks first, because a link could lead to a copy that collects passwords.
+
+Google and GitHub sign-in uses the same path. The app keeps a random secret and sends only its hash with the browser. The browser comes back with a code that works once, for five minutes, and only together with the secret. A code alone, for example from a link someone else sent, signs nobody in.
 
 ## Live interview engine
 
@@ -94,7 +108,7 @@ stateDiagram-v2
 
 Before each turn the engine computes the allowed moves. With follow-ups left, the model may probe or advance and signals its choice with a marker. With none left, the engine advances regardless of what the model says. This is why a session cannot get stuck on a question or skip one, and why the logic can be tested without a model.
 
-State is written to PostgreSQL after every turn, so a refreshed page or a restarted server resumes from the last message.
+State is written to PostgreSQL after every turn, so a restarted app or server resumes from the last message.
 
 Code, choices and drawings are saved while the candidate works. Each save names its question (`PUT /live/answer?question=…`), because a late one can arrive after the interview has moved on. A candidate's session token stops working one hour after the interview ends.
 
@@ -102,7 +116,7 @@ Code, choices and drawings are saved while the candidate works. Each save names 
 
 ```mermaid
 sequenceDiagram
-  participant B as Browser
+  participant B as App
   participant S as Server
   participant P as Providers
   B->>S: PCM16 16 kHz frames (WebSocket)
@@ -119,14 +133,16 @@ sequenceDiagram
 
 ## Video
 
-The camera stream is recorded in the browser in short segments and uploaded, so a dropped connection loses seconds rather than the session. A team member can watch live over a peer-to-peer WebRTC connection; the server only relays signalling messages. Evalora does not implement a media server.
+The app records the camera stream in short segments and uploads them, so a dropped connection loses seconds rather than the session. A team member can watch live over a peer-to-peer WebRTC connection; the server only relays signalling messages. Evalora does not implement a media server.
 
-## Browser interop
+## Web view interop
 
-Dioxus renders through a WebView on Windows and Android, so the same small JavaScript module works on every platform. It covers only what Rust cannot reach directly: microphone and camera capture, audio playback, WebRTC, the Monaco editor and page-visibility events. The whiteboard and charts are plain Dioxus SVG.
+Dioxus draws in the system's web view on all three platforms, so the same small JavaScript module works on each. It covers only what Rust cannot reach directly: microphone and camera capture, audio playback, WebRTC, the Monaco editor, visibility events and saving files. The whiteboard and charts are plain Dioxus SVG.
 
 - **Monaco** 0.52.2 loads from jsDelivr into a sandboxed frame with no access to the page, its storage or the API. If it can't load, a plain text field takes its place.
 - **Windows** serves the app from `http://dioxus.index.html`, which WebView2 does not treat as secure. `apps/desktop` passes a switch that trusts exactly this address, or the microphone and camera would be refused.
+- **Speech recognition** is missing from all three web views. Without a speech-to-text provider, candidates type.
+- **Android** uses its own manifest and `MainActivity.kt`, in `apps/mobile/android`, for links, the Back button and downloads. The manifest also keeps one running copy of the app, and keeps the sign-in out of cloud backups.
 - **Android** has a certificate store that the HTTP client can reach only through a Java library `dx` does not add. The Android build carries Mozilla's root certificates instead.
 
 ## Decisions
@@ -134,15 +150,16 @@ Dioxus renders through a WebView on Windows and Android, so the same small JavaS
 | Decision | Why |
 |---|---|
 | Rewrite instead of a fork | The brief asks for Rust and Dioxus. Aural's product behaviour is the reference, not its code |
-| Client-side rendering | One build works for web, desktop and mobile; there is no SEO need behind a login |
+| Apps for Windows, Android and iOS, and no web app | A product decision. The cost is that candidates install an app before an interview. The server keeps small pages for links, so emails still work everywhere |
 | Runtime-checked SQL | Contributors can build without a database. Integration tests run every repository against real PostgreSQL |
 | Reads return JSON built by PostgreSQL | One query returns a record with its nested lists, straight into the API types. There are no N+1 queries and no second set of row types |
-| Access token in memory, refresh token in an `HttpOnly` cookie | Script injection cannot read the long-lived credential. Native clients receive it in the body and keep it in the web view's local storage, which only the app itself can read |
-| Google and GitHub sign-in on the web only | They return to a web address. Installed apps use email and password |
+| Access token in memory, refresh token in the web view's local storage | Only the app itself can read that storage. Each server has its own entry, so a token never goes to another one |
+| No cookies and no CORS headers in the API | The apps send tokens in headers, so another website can't act for a signed-in person. One short-lived cookie remains, in the browser that signs in with Google or GitHub |
+| Google and GitHub sign-in in the system browser | People see the real address and use the sign-in they already have there. Google refuses web views inside apps |
 | Sign-out takes effect at once | Every request checks that the device is still signed in, instead of waiting for the access token to expire |
 | Refresh-token families | Replaying a used token revokes the whole family |
 | Email outbox table | An SMTP outage delays mail instead of losing it |
-| The stylesheet is in the web page itself, not only added by the app | Otherwise the first screen can appear unstyled, then jump and make a click miss |
+| The stylesheet is in the page that hosts the app, not added when the app starts | Otherwise the first screen can appear unstyled, then jump and make a click miss |
 | Code runs only in an external sandbox | Untrusted code never shares a process, filesystem or network with the server |
 | No Redis | A single server needs none. Rate limits and live rooms are in-process; `docs/deployment` covers what changes when scaling out |
 
@@ -150,9 +167,10 @@ Dioxus renders through a WebView on Windows and Android, so the same small JavaS
 
 | Risk | Mitigation |
 |---|---|
-| Microphone and camera permissions behave differently in Android WebView | Permissions declared in the manifest; voice falls back to text. **Not yet verified on a device** |
+| Microphone and camera permissions behave differently in the web views of Android and iOS | Permissions declared for both; voice falls back to text. **Not yet verified on a device** |
+| Candidates don't want to install an app, or can't on a work computer | None in the product. Teams can plan for it: say so in the invitation, and offer another way to take part |
 | Voice latency adds up across STT, LLM and TTS | Speech starts at the first complete sentence; providers are configurable separately |
 | WebRTC fails behind strict NATs | TURN servers are configurable. Recording does not depend on the peer connection |
-| Echo triggers false interruptions | Browser echo cancellation is on, and a higher VAD threshold applies during playback |
+| Echo triggers false interruptions | The web view's echo cancellation is on, and a higher VAD threshold applies during playback |
 | Model returns invalid JSON | Tolerant extraction, schema validation and one repair attempt, then a clear error |
 | Prompt injection from resumes or answers | Untrusted text is delimited, and the engine rather than the model controls progress and access |

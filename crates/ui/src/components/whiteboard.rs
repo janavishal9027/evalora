@@ -9,7 +9,7 @@ use evalora_domain::whiteboard::{
 };
 
 use super::{Button, Icon, Look};
-use crate::js;
+use crate::state::use_app;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -49,6 +49,7 @@ fn outline(tool: Tool, from: Point, to: Point) -> Geometry {
 
 #[component]
 pub fn Whiteboard(editor: Signal<Editor>, #[props(default)] onchange: EventHandler<()>) -> Element {
+    let app = use_app();
     let mut editor = editor;
     let mut tool = use_signal(|| Tool::Rectangle);
     let mut color = use_signal(|| 0_u8);
@@ -168,7 +169,7 @@ pub fn Whiteboard(editor: Signal<Editor>, #[props(default)] onchange: EventHandl
                     Button { look: Look::Quiet, small: true, icon: Icon::Undo, label: "Undo", disabled: !editor.read().can_undo(), onclick: move |_| { editor.write().undo(); onchange.call(()); } }
                     Button { look: Look::Quiet, small: true, icon: Icon::Redo, label: "Redo", disabled: !editor.read().can_redo(), onclick: move |_| { editor.write().redo(); onchange.call(()); } }
                     Button { look: Look::Quiet, small: true, icon: Icon::Trash, label: "Clear the board", disabled: editor.read().board().is_empty(), onclick: move |_| { editor.write().clear(); onchange.call(()); } }
-                    Button { look: Look::Quiet, small: true, icon: Icon::Download, label: "Export as SVG", disabled: editor.read().board().is_empty(), onclick: move |_| export(editor.peek().board()) }
+                    Button { look: Look::Quiet, small: true, icon: Icon::Download, label: "Export as SVG", disabled: editor.read().board().is_empty(), onclick: move |_| app.save("whiteboard.svg", "image/svg+xml", editor.peek().board().to_svg()) }
                 }
             }
             div {
@@ -249,10 +250,6 @@ fn sketch(geometry: &Geometry) -> Element {
         },
         Geometry::Text { .. } => rsx! {},
     }
-}
-
-fn export(board: &Board) {
-    js::tell("save", ("whiteboard.svg", "image/svg+xml", BASE64_STANDARD.encode(board.to_svg())));
 }
 
 /// A finished drawing. As an image it can show content but never run it.
