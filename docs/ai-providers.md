@@ -19,11 +19,12 @@ Checked in December 2026. Providers change their free offers often.
 | What | Set up | Cost and limits |
 |---|---|---|
 | Chat | Provider **OpenRouter**, chat model `google/gemma-4-26b-a4b-it:free`, or another ID ending in `:free` from [the list](https://openrouter.ai/models?pricing=free) | Free. [20 requests a minute and 50 a day](https://openrouter.ai/docs/api/reference/limits), or 1,000 a day once you have bought 10 credits |
-| Speech to text, on your computer | A Whisper model from Hugging Face, see below | Free, without limits. The audio stays on your computer |
-| Speech to text, online | Provider **OpenRouter**, speech to text `fish-audio/transcribe-2-pro:free` | Free, but counts towards the same daily requests |
+| Speech to text | A Whisper model from Hugging Face, see below | Free, without limits. The audio stays on your computer |
 | Voice | Leave **Text to speech** empty | Free |
 
-Each practice answer takes one chat request, and one more if OpenRouter also transcribes it.
+Each practice answer takes one chat request.
+
+**OpenRouter's speech models aren't free without credit.** Some IDs end in `:free`, such as `fish-audio/transcribe-2-pro:free`, but OpenRouter answers "This request requires at least $0.50 in balance for audio" (error 402) until you have added some.
 
 **Hugging Face** is a provider too, with chat models and `openai/whisper-large-v3` for speech. [Its online service isn't free](https://huggingface.co/docs/inference-providers/pricing): it needs credit on your account or a PRO subscription. The models themselves are free to run on your own computer.
 

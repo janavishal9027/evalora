@@ -652,13 +652,13 @@ fn ProviderForm(
         _ => "The model name from your provider",
     };
     let (hears, speaks, voice) = match value.kind {
-        ProviderKind::OpenRouter => ("vendor/model:free", "vendor/model:free", "A voice of that model"),
+        ProviderKind::OpenRouter => ("vendor/model", "vendor/model", "A voice of that model"),
         ProviderKind::HuggingFace => ("openai/whisper-large-v3", "hexgrad/Kokoro-82M", "af_heart"),
         _ => ("whisper-1", "tts-1", "alloy"),
     };
     let about = match value.kind {
         ProviderKind::OpenRouter => {
-            "Copy model IDs from openrouter.ai/models. The ones ending in :free cost nothing, up to a number of requests a day that OpenRouter sets."
+            "Copy model IDs from openrouter.ai/models. Chat models ending in :free cost nothing, up to a number of requests a day that OpenRouter sets. Speech needs credit on your account, even for free models."
         }
         ProviderKind::HuggingFace => {
             "Use a token that may call Inference Providers, and model IDs from huggingface.co/models. Hugging Face needs credit on your account."
