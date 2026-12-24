@@ -20,6 +20,8 @@ schemes = ["evalora"]
 # Android 10, the first version where an app can save to Downloads without
 # access to all files.
 min_sdk = 29
+# The first version that knows every value of `configChanges` in the manifest.
+compile_sdk = 36
 
 [ios]
 # The first version with every CSS feature that the interface uses.

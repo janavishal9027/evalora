@@ -3,6 +3,7 @@ package dev.dioxus.main
 import android.content.ContentValues
 import android.content.Intent
 import android.os.Bundle
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.WebView
@@ -16,9 +17,16 @@ typealias BuildConfig = io.github.janavishal9027.evalora.BuildConfig
 /** Where Dioxus serves the app's page. */
 private const val HOME = "https://dioxus.index.html"
 
+/** Whether this process already has or had a window. */
+private var used = false
+
 /**
  * Passes on what the Rust side can't receive from Android: links, the Back
  * button and files to save. The other half is `system` in `browser.js`.
+ *
+ * The Rust side starts with the first window and can't move to another one, so
+ * every window gets a process of its own. When the process ends and its window is
+ * still wanted, Android starts a new one: see `stateNotNeeded` in the manifest.
  */
 class MainActivity : WryActivity() {
     private var page: WebView? = null
@@ -29,6 +37,8 @@ class MainActivity : WryActivity() {
     override val handleBackNavigation = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (used) endProcess()
+        used = true
         // A restored app has already followed its link.
         if (savedInstanceState == null) take(intent)
         super.onCreate(savedInstanceState)
@@ -43,6 +53,15 @@ class MainActivity : WryActivity() {
         super.onNewIntent(intent)
         take(intent)
     }
+
+    override fun onDestroy() {
+        // Dioxus would do this too, but while its threads are still running, which
+        // Android takes for a crash.
+        endProcess()
+        super.onDestroy()
+    }
+
+    private fun endProcess() = Process.killProcess(Process.myPid())
 
     override fun onWebViewCreate(webView: WebView) {
         page = webView

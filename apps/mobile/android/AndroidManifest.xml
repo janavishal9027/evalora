@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Replaces the manifest that `dx` generates, which can't set these three:
+<!-- Replaces the manifest that `dx` generates, which can't set these:
      launchMode, so a link reaches the running app and not a second copy of it;
-     configChanges for the theme and font size, which would restart an interview;
+     configChanges for everything that would otherwise close and reopen the window,
+     such as another theme, font size or SIM card, in the middle of an interview;
+     stateNotNeeded, so Android opens the app again if its process ends while people
+     use it. Otherwise they would suddenly see their home screen;
      allowBackup, which would copy the sign-in to the owner's cloud backup. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
@@ -26,10 +29,11 @@
         android:theme="@style/AppTheme">
         <activity
             android:name="dev.dioxus.main.MainActivity"
-            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="assetsPaths|colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
+            android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />
