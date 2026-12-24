@@ -82,8 +82,12 @@ impl std::fmt::Display for ModelInfo {
 pub enum AiError {
     #[error("No AI provider is configured.")]
     NotConfigured,
-    #[error("The provider rejected the API key.")]
+    #[error(
+        "The provider rejected the API key. It may be deleted, disabled or expired. Create a new key there and save it here."
+    )]
     Unauthorized,
+    #[error("This provider needs an API key.")]
+    MissingKey,
     #[error("The provider is rate limiting requests.")]
     RateLimited,
     #[error("The provider took too long to answer.")]

@@ -64,7 +64,7 @@ fn is_older_model(model: &str) -> bool {
 fn translate(error: CallError) -> AiError {
     match error {
         CallError::Api(error) => match error.kind() {
-            ApiErrorKind::Authentication | ApiErrorKind::PermissionDenied => AiError::Unauthorized,
+            ApiErrorKind::Authentication => AiError::Unauthorized,
             ApiErrorKind::RateLimit => AiError::RateLimited,
             _ => AiError::Provider {
                 status: error.status().as_u16(),

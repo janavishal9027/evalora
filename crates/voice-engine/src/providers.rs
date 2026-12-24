@@ -46,7 +46,7 @@ async fn check(response: Response) -> Result<Response, SpeechError> {
     let message = error_message(&response.text().await.unwrap_or_default());
     tracing::warn!(%status, message, "speech provider returned an error");
     Err(match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SpeechError::Unauthorized,
+        StatusCode::UNAUTHORIZED => SpeechError::Unauthorized,
         StatusCode::TOO_MANY_REQUESTS => SpeechError::RateLimited,
         _ => SpeechError::Provider { status: status.as_u16(), message },
     })

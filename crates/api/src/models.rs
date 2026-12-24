@@ -99,7 +99,7 @@ impl AppState {
                 (&inner.custom_http, url.to_owned())
             }
         };
-        let required_key = || key.clone().ok_or_else(|| ApiError::from(AiError::Unauthorized));
+        let required_key = || key.clone().ok_or_else(|| ApiError::from(AiError::MissingKey));
         let mut models = Models::default();
         if !row.chat_model.is_empty() {
             models.chat = Some(match row.kind {

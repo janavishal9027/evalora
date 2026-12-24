@@ -23,14 +23,18 @@ pub(crate) async fn check(response: Response) -> Result<Response, AiError> {
     if status.is_success() {
         return Ok(response);
     }
+    Err(failure(status, &response.text().await.unwrap_or_default()))
+}
+
+/// 401 is a key the provider doesn't accept. 403 is a good key that may not do
+/// this, for example because its spending limit is reached, so the provider's
+/// reason is kept. The words of a 401 are not: they can repeat part of the key.
+fn failure(status: StatusCode, body: &str) -> AiError {
     match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(AiError::Unauthorized),
-        StatusCode::TOO_MANY_REQUESTS => Err(AiError::RateLimited),
-        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Err(AiError::Timeout),
-        _ => {
-            let body = response.text().await.unwrap_or_default();
-            Err(AiError::Provider { status: status.as_u16(), message: error_message(&body) })
-        }
+        StatusCode::UNAUTHORIZED => AiError::Unauthorized,
+        StatusCode::TOO_MANY_REQUESTS => AiError::RateLimited,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => AiError::Timeout,
+        _ => AiError::Provider { status: status.as_u16(), message: error_message(body) },
     }
 }
 
@@ -99,6 +103,16 @@ mod tests {
             let lines: Vec<_> = sse_lines(stream::iter(chunks)).map(Result::unwrap).collect().await;
             assert_eq!(lines, ["data: {\"t\":\"héllo\"}", "", "data: [DONE]"], "chunk size {size}");
         }
+    }
+
+    #[test]
+    fn a_rejected_key_differs_from_a_key_without_permission() {
+        let body = r#"{"error":{"message":"Key limit exceeded","code":403}}"#;
+        let forbidden = failure(StatusCode::FORBIDDEN, body);
+        assert_eq!(forbidden, AiError::Provider { status: 403, message: "Key limit exceeded".into() });
+        let body = r#"{"error":{"message":"Incorrect API key provided: sk-abc***xyz","code":401}}"#;
+        assert_eq!(failure(StatusCode::UNAUTHORIZED, body), AiError::Unauthorized);
+        assert!(!AiError::Unauthorized.to_string().contains("sk-"));
     }
 
     #[test]

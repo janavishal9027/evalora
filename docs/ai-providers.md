@@ -8,6 +8,8 @@ Evalora uses AI for four things, and you choose a model for each under **Project
 | Speech to text | Spoken answers | Candidates type |
 | Text to speech, Voice | The interviewer's voice | The device's own voice reads the questions |
 
+If **Test** answers "The provider rejected the API key", the provider doesn't know the key: it was deleted, disabled or has expired, or it is of the wrong kind. OpenRouter's [management keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys), for example, look like normal keys but can't be used for chat. Create a new key on the provider's website, press the pencil next to the provider in Evalora and save the new key there.
+
 Models are named by their **ID**, such as `google/gemma-4-26b-a4b-it`, not by the title on the provider's website. Press **Test** after saving: it sends each model a tiny request.
 
 If there are several providers, the lowest **Order** is used first and the next one takes over when it fails. This works separately for chat, speech to text and text to speech, so one provider can do the chat and another the listening.
