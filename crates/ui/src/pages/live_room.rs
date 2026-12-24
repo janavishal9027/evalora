@@ -20,8 +20,8 @@ use super::builder::kind_icon;
 use super::session::{ExecutionView, Transcript};
 use crate::api::{Body, Failure, Outcome};
 use crate::components::{
-    Badge, Button, CodeBlock, CodeEditor, Confirm, Empty, Glyph, Icon, LinkButton, Look, Notice, Problem,
-    Shade, Spinner, Whiteboard, known_language, use_id,
+    Badge, Button, CodeBlock, CodeEditor, Confirm, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice,
+    Problem, Shade, Spinner, Whiteboard, known_language, use_id,
 };
 use crate::js;
 use crate::route::Route;
@@ -627,7 +627,9 @@ fn Stage(
                         if let Some(question) = question {
                             QuestionCard { question: question.clone() }
                             if let Some(question) = on_screen {
-                                Workspace { key: "{question.id}", talk, question, saved: session.answer.clone().unwrap_or_default() }
+                                Fresh { on: "{question.id}",
+                                    Workspace { talk, question, saved: session.answer.clone().unwrap_or_default() }
+                                }
                             }
                         }
                     }

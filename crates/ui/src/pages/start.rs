@@ -8,7 +8,7 @@ use reqwest::Method;
 use super::interviews::channel_icon;
 use crate::api::{Body, Outcome};
 use crate::components::{
-    Button, Checkbox, Empty, Glyph, Icon, LinkButton, Look, Notice, Problem, Shade, TextInput, count,
+    Button, Checkbox, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice, Problem, Shade, TextInput, count,
 };
 use crate::js;
 use crate::route::Route;
@@ -17,12 +17,12 @@ use crate::state::{use_action, use_app};
 
 #[component]
 pub fn PublicStart(slug: String) -> Element {
-    rsx! { Start { key: "{slug}", path: "/public/interviews/{slug}", back: "/i/{slug}", invited: false } }
+    rsx! { Fresh { on: "{slug}", Start { path: "/public/interviews/{slug}", back: "/i/{slug}", invited: false } } }
 }
 
 #[component]
 pub fn InvitedStart(token: String) -> Element {
-    rsx! { Start { key: "{token}", path: "/public/invitations/{token}", back: "/invite/{token}", invited: true } }
+    rsx! { Fresh { on: "{token}", Start { path: "/public/invitations/{token}", back: "/invite/{token}", invited: true } } }
 }
 
 #[component]

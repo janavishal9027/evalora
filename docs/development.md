@@ -78,7 +78,7 @@ EVALORA_APP=target/dx/evalora/debug/windows/app/evalora.exe \
 
 Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every screen. A failed test adds `failure-<test name>.png`. In CI, they are in the `screenshots` file of the `windows` job.
 
-`tests/phone/links.sh android` and `tests/phone/links.sh ios` check an app installed on a running emulator or simulator. They open two links and check that the app starts, asks the server in the link, and draws its answer.
+`tests/phone/links.sh android` and `tests/phone/links.sh ios` check an app installed on a running emulator or simulator. They open two links and check that the app starts, asks the server in the link, and draws its answer. On Android, they also press Back.
 
 | Suite | Covers |
 |---|---|
@@ -86,7 +86,7 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 | `crates/database/tests` | Every repository, constraints, and that database values match the Rust enums |
 | `crates/api/tests/journey.rs` | Registration to report, invitations, voice over WebSocket, practice |
 | `crates/api/tests/security.rs` | Access between organizations, token replay, browser sign-in, link pages, API key limits, consent, private addresses |
-| `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
+| `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, a second link while the first is open, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone after the voice connection was lost and started again, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
 | `apps/desktop/src/instance.rs` | A second start hands its link to the open window |
 | `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing |
 
@@ -95,6 +95,7 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 - `cargo fmt` and `cargo clippy -- -D warnings` must pass. Clippy flags `unwrap()` and `expect()` outside tests.
 - All SQL lives in `crates/database`, and queries for organization data filter by organization.
 - Types shared by server and interface live in `crates/domain::api`. Changing one changes both sides and the OpenAPI document.
+- Wrap a component in `Fresh` when it must start again for another person, question or link. Dioxus compares a `key` only between the items of a list, so on a single component it has no effect.
 - A new endpoint is declared once, in its route file's `endpoints()` list. That adds the route and its documentation together.
 - Record a change to structure or a trade-off in [Architecture](architecture/README.md).
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `type(scope): summary`.

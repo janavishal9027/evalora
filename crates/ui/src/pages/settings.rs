@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::projects::ProjectForm;
 use crate::api::{Body, with_query};
 use crate::components::{
-    Avatar, Badge, Button, Card, Confirm, Dialog, Empty, Glyph, Icon, LinkButton, Look, Notice, PAGE,
+    Avatar, Badge, Button, Card, Confirm, Dialog, Empty, Fresh, Glyph, Icon, LinkButton, Look, Notice, PAGE,
     PageHeader, Pager, Problem, Select, Shade, Switch, Tabs, TextInput, count, date, date_time, tab as tab_,
 };
 use crate::route::Route;
@@ -36,7 +36,7 @@ pub fn Settings(tab: String) -> Element {
         PageHeader { title: "Project settings", text: "Projects, your team, and the services Evalora connects to" }
         Tabs { tabs, selected, onselect: move |id| { navigator.push(Route::settings(id)); } }
         match selected {
-            "organization" => rsx! { Organization { key: "{app.org()}" } },
+            "organization" => rsx! { Fresh { on: "{app.org()}", Organization {} } },
             "ai" => rsx! { Providers {} },
             "keys" => rsx! { ApiKeys {} },
             "audit" => rsx! { AuditLog {} },
@@ -80,18 +80,20 @@ fn ProjectSettings() -> Element {
     };
     let manage = project.role.can(Permission::ManageProjects);
     rsx! {
-        div { key: "{project.id}", class: "grid max-w-3xl gap-6",
-            Card { title: "{project.name}", text: "{count(project.interviews, \"interview\")}, created {date(project.created_at)}",
-                if manage {
-                    ProjectForm { project: project.clone(), onsave: |()| {} }
-                } else {
-                    p { class: "text-soft", if project.description.is_empty() { "No description." } else { "{project.description}" } }
-                    p { class: "mt-3 text-soft", "Your role here is {project.role.label()}. Administrators can change this project." }
+        Fresh { on: "{project.id}",
+            div { class: "grid max-w-3xl gap-6",
+                Card { title: "{project.name}", text: "{count(project.interviews, \"interview\")}, created {date(project.created_at)}",
+                    if manage {
+                        ProjectForm { project: project.clone(), onsave: |()| {} }
+                    } else {
+                        p { class: "text-soft", if project.description.is_empty() { "No description." } else { "{project.description}" } }
+                        p { class: "mt-3 text-soft", "Your role here is {project.role.label()}. Administrators can change this project." }
+                    }
                 }
-            }
-            ProjectMembers { project: project.clone(), manage }
-            if manage {
-                DeleteProject { project }
+                ProjectMembers { project: project.clone(), manage }
+                if manage {
+                    DeleteProject { project }
+                }
             }
         }
     }

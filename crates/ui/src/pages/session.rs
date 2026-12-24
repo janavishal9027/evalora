@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::interviews::channel_icon;
 use crate::api::Body;
 use crate::components::{
-    Avatar, Badge, BoardImage, Button, Card, CodeBlock, Confirm, Empty, Glyph, Icon, Look, Notice,
+    Avatar, Badge, BoardImage, Button, Card, CodeBlock, Confirm, Empty, Fresh, Glyph, Icon, Look, Notice,
     PageHeader, Pick, Problem, ScoreRing, Shade, Shaded, TextArea, count, date_time, duration, use_id,
 };
 use crate::js;
@@ -41,7 +41,7 @@ pub fn SessionPage(id: ReadSignal<Uuid>) -> Element {
             }
         }
     });
-    session.view(move |detail| rsx! { Detail { key: "{detail.summary.id}", detail, session } })
+    session.view(move |detail| rsx! { Fresh { on: "{detail.summary.id}", Detail { detail, session } } })
 }
 
 #[component]

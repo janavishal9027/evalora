@@ -561,6 +561,44 @@ async fn draw(tab: &Tab) {
     tab.page.execute(mouse(DispatchMouseEventType::MouseReleased, at(0.5, 0.5))).await.unwrap();
 }
 
+/// Nothing of the interview or question before may stay on the screen.
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+#[ignore = "needs the Windows app"]
+async fn a_new_link_or_question_replaces_the_old_one(pool: PgPool) {
+    let app = start(pool).await;
+    let ana = app.register("Ana").await;
+    let choice = |text: &str| {
+        json!({ "kind": "single_choice", "difficulty": "easy", "text": text,
+                "options": [{ "label": "Kafka", "is_correct": true }, { "label": "Postgres" }] })
+    };
+    let one = app.interview(&ana, json!([question("Why Rust?")]), json!({})).await;
+    let two = json!([choice("Pick the queue"), choice("Pick the log")]);
+    let two = app.interview(&ana, two, json!({})).await;
+    let link = |interview: &Value| format!("{}/i/{}", app.url, interview["public_slug"].as_str().unwrap());
+
+    let candidate = Tab::open(&link(&one)).await;
+    candidate.see("1 question").await;
+    candidate.goto(&link(&two)).await;
+    candidate.see("2 questions").await;
+    candidate.goto(&link(&one)).await;
+    candidate.see("1 question").await;
+    candidate.goto(&link(&two)).await;
+    candidate.see("2 questions").await;
+
+    candidate.fill("Your name", "Cam").await;
+    candidate.click("Start interview").await;
+    candidate.see("Pick the queue").await;
+    candidate.click("Postgres").await;
+    candidate.see("Saved").await;
+    candidate.click("Submit answer").await;
+    candidate.see("Pick the log").await;
+    let chosen = "document.querySelectorAll('[role=radio][aria-checked=true]').length";
+    candidate
+        .until("no choice yet", &format!("document.querySelector('[role=radio]') && {chosen} === 0"))
+        .await;
+    finish(vec![candidate]).await;
+}
+
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
 #[ignore = "needs the Windows app"]
 async fn a_recorded_video_interview_with_an_observer(pool: PgPool) {
