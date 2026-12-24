@@ -13,8 +13,10 @@ echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sud
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 
-# The licences were accepted when the machine image was made.
-"$tools/sdkmanager" --install emulator platform-tools "$image" < /dev/null | tail -n 3
+# The licences were accepted when the machine image was made. Google's server sometimes
+# cuts off a download, and trying again helps.
+download() { "$tools/sdkmanager" --install emulator platform-tools "$image" < /dev/null | tail -n 3; }
+download || { sleep 15; download; } || { sleep 60; download; }
 export ANDROID_AVD_HOME=$HOME/.android/avd
 mkdir -p "$ANDROID_AVD_HOME"
 "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_6 <<< no
