@@ -66,10 +66,8 @@ struct Tab {
     _browser: Browser,
 }
 
-/// The app with its own data folder, so programs don't share a sign-in or a window.
-fn program(folder: &Path, arguments: &[&str]) -> Command {
-    let app = PathBuf::from(std::env::var("EVALORA_APP").expect("EVALORA_APP is not set"));
-    let mut command = Command::new(std::env::current_dir().unwrap().join("../..").join(app));
+/// Lets the tests control the app's web view, and gives it a camera and microphone.
+fn switches(arguments: &[&str]) -> String {
     let switches = [
         "--remote-debugging-port=0",
         "--use-fake-device-for-media-stream",
@@ -81,11 +79,31 @@ fn program(folder: &Path, arguments: &[&str]) -> Command {
         "--disable-renderer-backgrounding",
         "--disable-background-timer-throttling",
     ];
-    let switches = [switches.as_slice(), arguments].concat().join(" ");
-    command.env("LOCALAPPDATA", folder).env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", switches);
+    [switches.as_slice(), arguments].concat().join(" ")
+}
+
+/// The app with its own data folder, so programs don't share a sign-in or a window.
+fn program(folder: &Path, arguments: &[&str]) -> Command {
+    let app = PathBuf::from(std::env::var("EVALORA_APP").expect("EVALORA_APP is not set"));
+    let mut command = Command::new(std::env::current_dir().unwrap().join("../..").join(app));
+    command.env("LOCALAPPDATA", folder).env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", switches(arguments));
     // With this, which `cargo test` sets, the app looks for its files in the source folder.
     command.env_remove("CARGO_MANIFEST_DIR");
     command
+}
+
+/// One app at a time reads its switches from the policy below.
+static POLICY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// WebView2 ignores the variable in `program` when the app runs as administrator, as everything
+/// does on GitHub's machines. It still follows this policy, which counts for the whole computer,
+/// so only CI asks for it.
+fn set_policy(arguments: &[&str]) {
+    let key = r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments";
+    let switches = switches(arguments);
+    let add = ["add", key, "/v", "evalora.exe", "/t", "REG_SZ", "/d", &switches, "/f"];
+    let output = Command::new("reg").args(add).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 impl Tab {
@@ -103,14 +121,27 @@ impl Tab {
     async fn start(folder: PathBuf, link: &str, arguments: &[&str]) -> Self {
         let marker = folder.join("Evalora/EBWebView/DevToolsActivePort");
         let _ = std::fs::remove_file(&marker);
-        let program = program(&folder, arguments).arg(link).spawn().unwrap();
-        // The web view writes its port and the path of its socket here.
-        let address = wait("the web view", || {
-            let text = std::fs::read_to_string(&marker).ok()?;
-            let (port, path) = text.split_once('\n')?;
-            Some(format!("ws://127.0.0.1:{port}{}", path.trim()))
-        })
-        .await;
+        let reading = POLICY.lock().await;
+        if std::env::var_os("EVALORA_ADMINISTRATOR").is_some() {
+            set_policy(arguments);
+        }
+        let mut program = program(&folder, arguments).arg(link).spawn().unwrap();
+        let start = Instant::now();
+        let address = loop {
+            // The web view writes its port and the path of its socket here.
+            let text = std::fs::read_to_string(&marker).unwrap_or_default();
+            if let Some((port, path)) = text.split_once('\n') {
+                break format!("ws://127.0.0.1:{port}{}", path.trim());
+            }
+            if start.elapsed() > PATIENCE {
+                let ended = program.try_wait().unwrap();
+                let _ = program.kill();
+                let started = marker.parent().is_some_and(Path::exists);
+                panic!("no way to control the app. It ended: {ended:?}. It started a web view: {started}");
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        };
+        drop(reading);
         let (mut browser, mut handler) = Browser::connect(address).await.unwrap();
         tokio::spawn(async move { while handler.next().await.is_some() {} });
         browser.fetch_targets().await.unwrap();

@@ -68,7 +68,7 @@ cargo test                          # server crates
 cargo test --package evalora-ui     # interface logic
 ```
 
-The interface tests start the real server and drive the real Windows app through WebView2's debugging port. A stand-in replaces the AI provider and code sandbox, so they need no keys. They run on Windows only, and windows open on the screen meanwhile.
+The interface tests start the real server and drive the real Windows app through WebView2's debugging port. A stand-in replaces the AI provider and code sandbox, so they need no keys. They run on Windows only, and windows open on the screen meanwhile. Use a normal terminal: WebView2 refuses this kind of control to programs that run as administrator. CI has no other choice there, so it sets `EVALORA_ADMINISTRATOR`, and the tests then write a [WebView2 policy](https://learn.microsoft.com/microsoft-edge/webview2/concepts/security) for the whole computer. Don't set it on your own.
 
 ```sh
 dx build --desktop --package evalora-desktop

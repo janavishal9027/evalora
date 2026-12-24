@@ -113,6 +113,7 @@ jobs:
         run: tests/explain.sh cargo test --locked --package evalora-api --test windows_app -- --ignored --test-threads=2
         env:
           EVALORA_SHOTS: ${{ runner.temp }}/screenshots
+          EVALORA_ADMINISTRATOR: "1"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
