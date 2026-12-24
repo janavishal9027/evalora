@@ -3,7 +3,9 @@
 set -euo pipefail
 
 tools=$ANDROID_HOME/cmdline-tools/latest/bin
-image="system-images;android-34;google_apis;x86_64"
+# Without Google Play services. They restart several times after the first start of a
+# phone, and Android then also ends the apps that are using them.
+image="system-images;android-34;default;x86_64"
 adb=$ANDROID_HOME/platform-tools/adb
 
 # Lets this user run virtual machines at full speed.
