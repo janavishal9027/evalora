@@ -13,8 +13,10 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> anyhow::Result<()> {
     // Values already in the environment win over the file.
     let _ = dotenvy::dotenv();
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http::trace::on_request=warn"));
+    // An empty RUST_LOG would otherwise hide everything but errors, emails included.
+    let filter = config::text("RUST_LOG")
+        .unwrap_or_else(|| "info,sqlx=warn,tower_http::trace::on_request=warn".into());
+    let filter = EnvFilter::try_new(filter).context("RUST_LOG is not valid")?;
     let logs = tracing_subscriber::fmt().with_env_filter(filter);
     if config::text("LOG_FORMAT").as_deref() == Some("json") {
         logs.json().init()
