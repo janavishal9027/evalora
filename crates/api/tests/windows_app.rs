@@ -141,9 +141,10 @@ impl Tab {
             tokio::time::sleep(Duration::from_millis(60)).await;
         };
         drop(reading);
-        let (mut browser, mut handler) = Browser::connect(address).await.unwrap();
+        // This also finds the page. `fetch_targets` would connect to it a second time, and
+        // the page then sometimes never answers.
+        let (browser, mut handler) = Browser::connect(address).await.unwrap();
         tokio::spawn(async move { while handler.next().await.is_some() {} });
-        browser.fetch_targets().await.unwrap();
         let start = Instant::now();
         let page = loop {
             if let Some(page) = first_page(&browser).await {
