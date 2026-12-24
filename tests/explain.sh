@@ -6,6 +6,7 @@
 #
 # The output goes to a file and not through a pipe: a program that the command
 # leaves running would keep a pipe open, and the job would wait for it.
+export CARGO_TERM_COLOR=never
 log=$(mktemp)
 "$@" > "$log" 2>&1
 code=$?

@@ -76,8 +76,6 @@ fn switches(arguments: &[&str]) -> String {
         "--lang=en-US",
         // Windows of other tests may cover this one.
         "--disable-backgrounding-occluded-windows",
-        "--disable-renderer-backgrounding",
-        "--disable-background-timer-throttling",
     ];
     [switches.as_slice(), arguments].concat().join(" ")
 }
@@ -101,6 +99,7 @@ static POLICY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn set_policy(arguments: &[&str]) {
     let key = r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments";
     let switches = switches(arguments);
+    assert!(switches.len() < 260, "WebView2 ignores a longer policy: {switches}");
     let add = ["add", key, "/v", "evalora.exe", "/t", "REG_SZ", "/d", &switches, "/f"];
     let output = Command::new("reg").args(add).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -728,7 +727,7 @@ fn spoken_answer() -> PathBuf {
         (voice * syllables * 9000.0) as i16
     };
     let samples: Vec<i16> = (0..rate * 8).map(sample).collect();
-    let file = std::env::temp_dir().join(format!("evalora-test-{}.wav", uuid::Uuid::now_v7()));
+    let file = std::env::temp_dir().join("evalora-answer.wav");
     std::fs::write(&file, evalora_voice_engine::to_wav(&samples, rate)).unwrap();
     file
 }
