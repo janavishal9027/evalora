@@ -22,6 +22,8 @@ pub struct StateClaims {
     pub nonce: String,
     pub provider: String,
     pub verifier: String,
+    /// From the app that started the sign-in and will finish it.
+    pub challenge: String,
     pub iss: String,
     pub aud: String,
     pub exp: i64,
@@ -64,11 +66,13 @@ impl JwtKeys {
         provider: &str,
         nonce: &str,
         verifier: &str,
+        challenge: &str,
     ) -> Result<String, jsonwebtoken::errors::Error> {
         self.sign(&StateClaims {
             nonce: nonce.into(),
             provider: provider.into(),
             verifier: verifier.into(),
+            challenge: challenge.into(),
             iss: ISSUER.into(),
             aud: Self::STATE.into(),
             exp: Utc::now().timestamp() + 600,
@@ -110,7 +114,7 @@ mod tests {
         let keys = JwtKeys::new(b"0123456789abcdef0123456789abcdef").unwrap();
         let other = JwtKeys::new(b"another secret that is long enough").unwrap();
         assert!(keys.verify_access(&other.access(Uuid::nil(), Uuid::nil()).unwrap()).is_none());
-        assert!(keys.verify_access(&keys.state("github", "n", "v").unwrap()).is_none());
+        assert!(keys.verify_access(&keys.state("github", "n", "v", "c").unwrap()).is_none());
         let expired = AccessClaims {
             sub: Uuid::nil(),
             sid: Uuid::nil(),

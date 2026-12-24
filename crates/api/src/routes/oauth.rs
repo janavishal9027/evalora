@@ -3,21 +3,23 @@
 //! The PKCE verifier and nonce stay in a signed, `HttpOnly` cookie, and only the
 //! nonce travels through the provider. A callback is accepted only by the
 //! browser that started it.
+//!
+//! The apps use the system browser for this. They send a challenge along, and the
+//! browser ends on a link with a code that only the same app can exchange.
 
 use axum::extract::{Path, Query, State};
 use axum::http::header::{ACCEPT, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue};
-use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
-use base64::Engine;
-use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use axum::response::{IntoResponse, Redirect, Response};
 use evalora_database::NewUser;
 use evalora_domain::validate::normalize_email;
-use evalora_security::{hash_token, new_token};
+use evalora_security::new_token;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::auth::COOKIE_PATH;
+use super::auth::challenge;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ClientIp, cookie};
 use crate::openapi::{Auth, Endpoint, get};
@@ -25,10 +27,12 @@ use crate::rate_limit::Bucket;
 use crate::state::{AppState, Credentials};
 
 const STATE_COOKIE: &str = "evalora_oauth";
+const PATH: &str = "/api/v1/auth/oauth";
 
 pub fn endpoints() -> Vec<Endpoint> {
     vec![
         get("/auth/oauth/{provider}/start", "Redirect to Google or GitHub to sign in", start)
+            .query::<Start>()
             .auth(Auth::None),
         get("/auth/oauth/{provider}/callback", "Where Google or GitHub returns to", callback)
             .auth(Auth::None),
@@ -37,24 +41,25 @@ pub fn endpoints() -> Vec<Endpoint> {
 
 struct Provider<'a> {
     credentials: &'a Credentials,
-    authorize: &'static str,
-    token: &'static str,
+    authorize: String,
+    token: String,
     scope: &'static str,
 }
 
 fn provider<'a>(state: &'a AppState, name: &str) -> ApiResult<Provider<'a>> {
     let config = state.config();
+    let hosts = &config.sign_in_hosts;
     let found = match name {
         "google" => config.google.as_ref().map(|credentials| Provider {
             credentials,
-            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
-            token: "https://oauth2.googleapis.com/token",
+            authorize: hosts.google_authorize.clone(),
+            token: hosts.google_token.clone(),
             scope: "openid email profile",
         }),
         "github" => config.github.as_ref().map(|credentials| Provider {
             credentials,
-            authorize: "https://github.com/login/oauth/authorize",
-            token: "https://github.com/login/oauth/access_token",
+            authorize: format!("{}/authorize", hosts.github),
+            token: format!("{}/access_token", hosts.github),
             scope: "read:user user:email",
         }),
         _ => None,
@@ -63,39 +68,48 @@ fn provider<'a>(state: &'a AppState, name: &str) -> ApiResult<Provider<'a>> {
 }
 
 fn callback_url(state: &AppState, name: &str) -> String {
-    state.link(&format!("{COOKIE_PATH}/oauth/{name}/callback"))
+    state.link(&format!("{PATH}/{name}/callback"))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Start {
+    /// The unpadded URL-safe Base64 of the SHA-256 of a secret that the app keeps.
+    #[serde(default)]
+    challenge: String,
 }
 
 async fn start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     Path(name): Path<String>,
+    Query(query): Query<Start>,
 ) -> ApiResult<Response> {
     state.limit(Bucket::Credentials, &ip)?;
     let provider = provider(&state, &name)?;
+    // 43 characters are 32 bytes in Base64.
+    if query.challenge.len() != 43 {
+        return Err(ApiError::bad("Start signing in from the Evalora app."));
+    }
     let (nonce, verifier) = (new_token(), new_token());
-    // `hash_token` is SHA-256, which is what PKCE's S256 method asks for.
-    let challenge = BASE64_URL_SAFE_NO_PAD.encode(hash_token(&verifier));
-    let mut url = Url::parse(provider.authorize).map_err(ApiError::internal)?;
+    let mut url = Url::parse(&provider.authorize).map_err(ApiError::internal)?;
     url.query_pairs_mut()
         .append_pair("client_id", &provider.credentials.client_id)
         .append_pair("redirect_uri", &callback_url(&state, &name))
         .append_pair("response_type", "code")
         .append_pair("scope", provider.scope)
         .append_pair("state", &nonce)
-        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge", &challenge(&verifier))
         .append_pair("code_challenge_method", "S256");
-    let signed = state.services().jwt.state(&name, &nonce, &verifier).map_err(ApiError::internal)?;
-    let cookie = state_cookie(&state, &signed, 600)?;
+    let signed = state.services().jwt.state(&name, &nonce, &verifier, &query.challenge);
+    let cookie = state_cookie(&state, &signed.map_err(ApiError::internal)?, 600)?;
     Ok(([(SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response())
 }
 
 /// `Lax`, because the browser arrives at the callback from another site.
 fn state_cookie(state: &AppState, value: &str, max_age: i64) -> ApiResult<HeaderValue> {
     let secure = if state.config().public_url.starts_with("https://") { "; Secure" } else { "" };
-    let cookie = format!(
-        "{STATE_COOKIE}={value}; Path={COOKIE_PATH}/oauth; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
-    );
+    let cookie =
+        format!("{STATE_COOKIE}={value}; Path={PATH}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}");
     HeaderValue::from_str(&cookie).map_err(ApiError::internal)
 }
 
@@ -116,25 +130,18 @@ async fn callback(
 ) -> ApiResult<Response> {
     state.limit(Bucket::Credentials, &ip)?;
     let clear = state_cookie(&state, "", 0)?;
-    match complete(&state, &name, &query, &headers, &ip).await {
-        Ok(session) => {
-            let cookies = AppendHeaders([(SET_COOKIE, clear), (SET_COOKIE, session)]);
-            Ok((cookies, Redirect::to(&state.link("/dashboard"))).into_response())
-        }
+    let target = match complete(&state, &name, &query, &headers).await {
+        Ok(code) => format!("/signed-in?code={code}"),
         Err(error) => {
             tracing::warn!(?error, provider = name, "OAuth sign-in failed");
-            Ok(([(SET_COOKIE, clear)], Redirect::to(&state.link("/login?error=oauth"))).into_response())
+            "/signed-in?error=oauth".into()
         }
-    }
+    };
+    Ok(([(SET_COOKIE, clear)], Redirect::to(&state.link(&target))).into_response())
 }
 
-async fn complete(
-    state: &AppState,
-    name: &str,
-    query: &Callback,
-    headers: &HeaderMap,
-    ip: &str,
-) -> ApiResult<HeaderValue> {
+/// Finds or creates the person, and returns the code for their app.
+async fn complete(state: &AppState, name: &str, query: &Callback, headers: &HeaderMap) -> ApiResult<String> {
     let claims = cookie(headers, STATE_COOKIE).and_then(|value| state.services().jwt.verify_state(value));
     let claims = claims
         .filter(|claims| claims.provider == name && claims.nonce == query.state && !query.code.is_empty())
@@ -167,7 +174,7 @@ async fn complete(
             user
         }
     };
-    state.sign_in_cookie(user, headers, ip).await
+    state.app_code(user, &claims.challenge).await
 }
 
 struct Identity {
@@ -213,10 +220,10 @@ async fn identify(state: &AppState, name: &str, code: &str, verifier: &str) -> A
         ("redirect_uri", &callback_url(state, name)),
     ];
     let token: Token =
-        fetch(http.post(provider.token).header(ACCEPT, "application/json").form(&form)).await?;
+        fetch(http.post(&provider.token).header(ACCEPT, "application/json").form(&form)).await?;
+    let hosts = &state.config().sign_in_hosts;
     if name == "google" {
-        let url = "https://openidconnect.googleapis.com/v1/userinfo";
-        let user: Google = fetch(http.get(url).bearer_auth(&token.access_token)).await?;
+        let user: Google = fetch(http.get(&hosts.google_user).bearer_auth(&token.access_token)).await?;
         if !user.email_verified {
             return Err(ApiError::Forbidden);
         }
@@ -224,9 +231,9 @@ async fn identify(state: &AppState, name: &str, code: &str, verifier: &str) -> A
         return Ok(Identity { id: user.sub, email: user.email, name });
     }
     let user: Github =
-        fetch(http.get("https://api.github.com/user").bearer_auth(&token.access_token)).await?;
+        fetch(http.get(format!("{}/user", hosts.github_api)).bearer_auth(&token.access_token)).await?;
     let emails: Vec<GithubEmail> =
-        fetch(http.get("https://api.github.com/user/emails").bearer_auth(&token.access_token)).await?;
+        fetch(http.get(format!("{}/user/emails", hosts.github_api)).bearer_auth(&token.access_token)).await?;
     let email = emails.into_iter().find(|e| e.primary && e.verified).ok_or(ApiError::Forbidden)?.email;
     Ok(Identity { id: user.id.to_string(), email, name: user.name.unwrap_or(user.login) })
 }

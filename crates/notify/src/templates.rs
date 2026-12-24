@@ -20,7 +20,7 @@ fn build(subject_line: String, paragraphs: &[String], action: Option<(&str, &str
         text.push_str(&format!("\n\n{label}: {link}"));
         let link = escape(link);
         html.push_str(&format!(
-            "<p style=\"margin:24px 0\"><a href=\"{link}\" style=\"background:#c05a3c;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600\">{}</a></p><p style=\"margin:0;font-size:13px;color:#6b645a\">Or paste this link into your browser:<br>{link}</p>",
+            "<p style=\"margin:24px 0\"><a href=\"{link}\" style=\"background:#c05a3c;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600\">{}</a></p><p style=\"margin:0;font-size:13px;color:#6b645a\">Nothing happens? Open Evalora, choose Open a link, and paste this:<br>{link}</p>",
             escape(label)
         ));
     }

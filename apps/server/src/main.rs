@@ -1,4 +1,4 @@
-//! The Evalora server: API, web app and background worker in one process.
+//! The Evalora server: API and background worker in one process.
 
 mod config;
 

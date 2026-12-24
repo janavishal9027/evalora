@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use evalora_api::{Config, Credentials, IceServer, Services};
+use evalora_api::{AppDownloads, Config, Credentials, IceServer, Services, SignInHosts};
 use evalora_code_runner::{CodeRunner, PistonRunner};
 use evalora_database::Db;
 use evalora_notify::{LogMailer, Mailer, SmtpConfig, SmtpMailer};
@@ -53,29 +53,21 @@ pub fn load() -> anyhow::Result<Settings> {
         Some(json) => serde_json::from_str(&json).context("ICE_SERVERS is not valid JSON")?,
         None => Vec::new(),
     };
-    let static_dir = text("STATIC_DIR").map(PathBuf::from);
-    if let Some(directory) = &static_dir
-        && !directory.join("index.html").is_file()
-    {
-        bail!("STATIC_DIR has no index.html: {}", directory.display());
-    }
-    let origins = text("ALLOWED_ORIGINS").unwrap_or_default();
     Ok(Settings {
         bind: parsed("BIND_ADDR", SocketAddr::from(([127, 0, 0, 1], 8080)))?,
         api: Config {
             public_url,
-            allowed_origins: origins
-                .split(',')
-                .map(str::trim)
-                .filter(|o| !o.is_empty())
-                .map(Into::into)
-                .collect(),
+            apps: AppDownloads {
+                windows: text("WINDOWS_APP_URL"),
+                android: text("ANDROID_APP_URL"),
+                ios: text("IOS_APP_URL"),
+            },
             google: credentials("GOOGLE")?,
             github: credentials("GITHUB")?,
             allow_private_ai_hosts: parsed("ALLOW_PRIVATE_AI_HOSTS", false)?,
             trust_proxy: parsed("TRUST_PROXY", false)?,
             ice_servers,
-            static_dir,
+            sign_in_hosts: SignInHosts::default(),
             support_email: text("SUPPORT_EMAIL"),
         },
     })

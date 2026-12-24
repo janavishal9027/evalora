@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::outbox::{Mail, queue};
 use crate::{Db, DbError, Result, Scope, all, changed, json_rows, maybe, new_id};
 
-/// A provider with its sealed key, for building clients. Never sent to a browser.
+/// A provider with its sealed key, for building clients. Never sent to an app.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ProviderRow {
     pub id: Uuid,

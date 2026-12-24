@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,12 +30,41 @@ pub struct IceServer {
     pub credential: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AppDownloads {
+    pub windows: Option<String>,
+    pub android: Option<String>,
+    pub ios: Option<String>,
+}
+
+/// Addresses of Google and GitHub. Tests replace them.
+#[derive(Debug, Clone)]
+pub struct SignInHosts {
+    pub google_authorize: String,
+    pub google_token: String,
+    pub google_user: String,
+    pub github: String,
+    pub github_api: String,
+}
+
+impl Default for SignInHosts {
+    fn default() -> Self {
+        Self {
+            google_authorize: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            google_token: "https://oauth2.googleapis.com/token".into(),
+            google_user: "https://openidconnect.googleapis.com/v1/userinfo".into(),
+            github: "https://github.com/login/oauth".into(),
+            github_api: "https://api.github.com".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Where people open the web app. Used in links, cookies and OAuth callbacks.
+    /// The server's address. Used in links and OAuth callbacks.
     pub public_url: String,
-    /// Other origins whose pages may call the API, such as a separate dev server.
-    pub allowed_origins: Vec<String>,
+    /// Where people get the apps. Shown on the pages that links open.
+    pub apps: AppDownloads,
     pub google: Option<Credentials>,
     pub github: Option<Credentials>,
     /// Lets organizations point providers at private addresses, such as a local Ollama.
@@ -44,7 +72,7 @@ pub struct Config {
     /// Read the client address from `X-Forwarded-For`. Only safe behind a proxy that sets it.
     pub trust_proxy: bool,
     pub ice_servers: Vec<IceServer>,
-    pub static_dir: Option<PathBuf>,
+    pub sign_in_hosts: SignInHosts,
     /// Receives messages from the Support page. They are stored either way.
     pub support_email: Option<String>,
 }
@@ -111,7 +139,7 @@ impl AppState {
         &self.0.services
     }
 
-    /// A link into the web app.
+    /// A web address that opens the app. `pages` shows what is behind it.
     pub(crate) fn link(&self, path: &str) -> String {
         format!("{}{path}", self.0.config.public_url)
     }

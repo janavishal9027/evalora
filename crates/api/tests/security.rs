@@ -3,52 +3,24 @@
 
 mod support;
 
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use evalora_api::Credentials;
 use reqwest::Method;
-use reqwest::header::{ORIGIN, SET_COOKIE};
+use reqwest::header::{LOCATION, SET_COOKIE};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Account, App, question};
+use support::{Account, App, question, sign_in_provider};
+use url::Url;
 
 const PASSWORD: &str = "correct horse battery";
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-async fn browser_refresh_tokens_stay_out_of_reach(pool: PgPool) {
+async fn devices_rotate_tokens_and_sign_out(pool: PgPool) {
     let app = App::start(pool).await;
     app.register("Ana").await;
-    let login = json!({ "email": "ana@example.com", "password": PASSWORD });
-    let response = app.request(Method::POST, "/auth/login", "").json(&login).send().await.unwrap();
-    let cookie = response.headers()[SET_COOKIE].to_str().unwrap().to_owned();
-    for part in ["HttpOnly", "SameSite=Strict", "Secure", "Path=/api/v1/auth"] {
-        assert!(cookie.contains(part), "{part}");
-    }
-    let body: Value = response.json().await.unwrap();
-    assert!(body.get("refresh_token").is_none(), "scripts must not see it");
-
-    let pair = cookie.split(';').next().unwrap().to_owned();
-    let refresh = |origin: Option<&str>| {
-        let mut request =
-            app.request(Method::POST, "/auth/refresh", "").header("cookie", &pair).json(&json!({}));
-        if let Some(origin) = origin {
-            request = request.header(ORIGIN, origin);
-        }
-        // Even when a script claims to be a native client.
-        request.header("x-evalora-client", "native").send()
-    };
-    assert_eq!(refresh(None).await.unwrap().status(), 403);
-    assert_eq!(refresh(Some("https://evil.test")).await.unwrap().status(), 403);
-    let response = refresh(Some("https://evalora.test")).await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert!(response.json::<Value>().await.unwrap().get("refresh_token").is_none());
-}
-
-#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-async fn native_clients_rotate_tokens_and_sign_out(pool: PgPool) {
-    let app = App::start(pool).await;
-    app.register("Ana").await;
-    let login = json!({ "email": "ana@example.com", "password": PASSWORD });
-    let request =
-        app.request(Method::POST, "/auth/login", "").header("x-evalora-client", "native").json(&login);
-    let first: Value = request.send().await.unwrap().json().await.unwrap();
+    let first =
+        app.post("/auth/login", "", json!({ "email": "ana@example.com", "password": PASSWORD })).await;
     let refresh = json!({ "refresh_token": first["refresh_token"] });
     let second = app.post("/auth/refresh", "", refresh).await;
     assert_ne!(first["refresh_token"], second["refresh_token"]);
@@ -56,6 +28,51 @@ async fn native_clients_rotate_tokens_and_sign_out(pool: PgPool) {
     assert_eq!(app.get("/me/devices", access).await.as_array().unwrap().len(), 2);
     app.post("/auth/logout", "", json!({ "refresh_token": second["refresh_token"] })).await;
     assert_eq!(app.status(Method::GET, "/me", access, Value::Null).await, 401, "at once, not in 15 minutes");
+}
+
+#[sqlx::test(migrator = "evalora_database::MIGRATOR")]
+async fn a_browser_sign_in_reaches_only_the_app_that_started_it(pool: PgPool) {
+    let provider = sign_in_provider().await;
+    let app = App::start_with(pool, |config, _| {
+        config.github = Some(Credentials { client_id: "id".into(), client_secret: "secret".into() });
+        config.sign_in_hosts.github = format!("{provider}/login");
+        config.sign_in_hosts.github_api = provider;
+    })
+    .await;
+    let verifier = "a secret that only this app knows";
+    let challenge = BASE64_URL_SAFE_NO_PAD.encode(evalora_security::hash_token(verifier));
+    let start = |challenge: &str| {
+        app.request(Method::GET, &format!("/auth/oauth/github/start?challenge={challenge}"), "").send()
+    };
+    assert_eq!(start("").await.unwrap().status(), 400, "not from an app");
+
+    // The browser goes to the provider and comes back with a code.
+    let browse = async || {
+        let response = start(&challenge).await.unwrap();
+        let location = Url::parse(response.headers()[LOCATION].to_str().unwrap()).unwrap();
+        let state = location.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
+        let cookie = response.headers()[SET_COOKIE].to_str().unwrap().to_owned();
+        assert!(cookie.contains("HttpOnly; SameSite=Lax; Secure"), "{cookie}");
+        (state, cookie.split(';').next().unwrap().to_owned())
+    };
+    let back = async |state: String, cookie: String| {
+        let path = format!("/auth/oauth/github/callback?code=c&state={state}");
+        let response = app.request(Method::GET, &path, "").header("cookie", cookie).send().await.unwrap();
+        response.headers()[LOCATION].to_str().unwrap().to_owned()
+    };
+    let (state, cookie) = browse().await;
+    assert_eq!(back("forged".into(), cookie.clone()).await, "https://evalora.test/signed-in?error=oauth");
+    assert_eq!(back(state.clone(), String::new()).await, "https://evalora.test/signed-in?error=oauth");
+    let link = back(state, cookie).await;
+    let code = link.strip_prefix("https://evalora.test/signed-in?code=").unwrap();
+
+    // Someone who made this person sign in for them has another secret.
+    let finish = |verifier: &str| json!({ "code": code, "verifier": verifier });
+    assert_eq!(app.status(Method::POST, "/auth/oauth/token", "", finish("another secret")).await, 400);
+    let tokens = app.post("/auth/oauth/token", "", finish(verifier)).await;
+    let me = app.get("/me", tokens["access_token"].as_str().unwrap()).await;
+    assert_eq!((&me["email"], &me["email_verified"]), (&json!("ana@example.com"), &json!(true)));
+    assert_eq!(app.status(Method::POST, "/auth/oauth/token", "", finish(verifier)).await, 400, "used");
 }
 
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
@@ -278,25 +295,35 @@ async fn uploads_imports_and_headers(pool: PgPool) {
     assert_eq!((status.as_u16(), &body["error"]["code"]), (400, &json!("bad_request")));
 }
 
-/// An old page must not outlive the files it asks for.
 #[sqlx::test(migrator = "evalora_database::MIGRATOR")]
-async fn only_hashed_files_are_cached(pool: PgPool) {
-    let folder = std::env::temp_dir().join(format!("evalora-test-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(folder.join("assets")).unwrap();
-    std::fs::write(folder.join("index.html"), "<title>Evalora</title>").unwrap();
-    std::fs::write(folder.join("assets/app-dxh1.css"), "body{}").unwrap();
-    let app = App::start_with(pool, |config, _| config.static_dir = Some(folder.clone())).await;
-    let expected = [
-        ("/", 200, "no-cache"),
-        ("/interviews", 200, "no-cache"),
-        ("/assets/app-dxh1.css", 200, "public, max-age=31536000, immutable"),
-        ("/assets/app-dxh0.css", 404, "no-cache"),
-        ("/api/v1/auth/options", 200, "no-store"),
-    ];
-    for (path, status, rule) in expected {
-        let response = app.http.get(format!("{}{path}", app.url)).send().await.unwrap();
-        assert_eq!(response.status().as_u16(), status, "{path}");
-        assert_eq!(response.headers()["cache-control"], rule, "{path}");
+async fn links_open_a_page_that_hands_over_to_the_app(pool: PgPool) {
+    let app = App::start_with(pool, |config, _| {
+        config.apps.android = Some("https://example.com/evalora.apk".into());
+    })
+    .await;
+    let page = |path: &'static str| {
+        let request = app.http.get(format!("{}{path}", app.url)).send();
+        async move {
+            let response = request.await.unwrap();
+            let headers = response.headers().clone();
+            (response.status().as_u16(), headers, response.text().await.unwrap())
+        }
+    };
+    let (status, headers, text) = page("/reset-password?token=a%22b").await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap()), (200, "no-store"));
+    assert!(headers["content-security-policy"].to_str().unwrap().starts_with("default-src 'none'"));
+    let link = "evalora://open?link=https%3A%2F%2Fevalora.test%2Freset-password%3Ftoken%3Da%2522b";
+    assert!(text.contains(&format!("href=\"{link}\"")), "{text}");
+    assert!(text.contains("https://example.com/evalora.apk") && !text.contains("Evalora for Windows"));
+    // Only a sign-in that worked goes back by itself: the app is certainly there.
+    assert!(!text.contains("http-equiv"));
+    assert!(page("/signed-in?code=x").await.2.contains("http-equiv=\"refresh\""));
+    assert!(!page("/signed-in?error=oauth").await.2.contains("http-equiv"));
+
+    assert!(page("/").await.2.contains("<title>This is an Evalora server"));
+    assert!(!page("/invite/<script>").await.2.contains("<script"));
+    for path in ["/wp-admin", "/index.html", "/api/v1/nope"] {
+        assert_eq!(page(path).await.0, 404, "{path}");
     }
 }
 
