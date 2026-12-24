@@ -1,7 +1,18 @@
+use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 
 use crate::{AiError, ChatMessage, ChatModel, ChatRequest};
+
+/// What [`stream_json`] reports while the model writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// The text so far was no good. What follows replaces it.
+    Again,
+}
+
+type Report<'a> = &'a (dyn Fn(Piece<'_>) + Send + Sync);
 
 /// Asks for a JSON object matching `T` and validates it.
 ///
@@ -11,14 +22,31 @@ use crate::{AiError, ChatMessage, ChatModel, ChatRequest};
 /// once with the error.
 pub async fn complete_json<T: DeserializeOwned + JsonSchema>(
     model: &dyn ChatModel,
+    request: ChatRequest,
+) -> Result<T, AiError> {
+    json_reply(model, request, None).await
+}
+
+/// Like [`complete_json`], but passes on the text while the model writes it.
+pub async fn stream_json<T: DeserializeOwned + JsonSchema>(
+    model: &dyn ChatModel,
+    request: ChatRequest,
+    report: Report<'_>,
+) -> Result<T, AiError> {
+    json_reply(model, request, Some(report)).await
+}
+
+async fn json_reply<T: DeserializeOwned + JsonSchema>(
+    model: &dyn ChatModel,
     mut request: ChatRequest,
+    report: Option<Report<'_>>,
 ) -> Result<T, AiError> {
     let schema = serde_json::to_string(&schemars::schema_for!(T)).unwrap_or_default();
     request.json = true;
     request.system.push_str(&format!(
         "\n\nReply with one JSON object and nothing else: no Markdown and no commentary. It must match this JSON Schema:\n{schema}"
     ));
-    let reply = model.complete(&request).await?;
+    let reply = ask(model, &request, report).await?;
     let error = match parse::<T>(&reply) {
         Ok(value) => return Ok(value),
         Err(error) => error,
@@ -28,7 +56,37 @@ pub async fn complete_json<T: DeserializeOwned + JsonSchema>(
     request.messages.push(ChatMessage::user(format!(
         "That reply was not valid: {error}. Send the corrected JSON object only."
     )));
-    parse(&model.complete(&request).await?).map_err(AiError::InvalidOutput)
+    if let Some(report) = report {
+        report(Piece::Again);
+    }
+    parse(&ask(model, &request, report).await?).map_err(AiError::InvalidOutput)
+}
+
+/// The whole reply. A stream that breaks off is asked for once more, without
+/// streaming, because that way the model's own retries apply.
+async fn ask(
+    model: &dyn ChatModel,
+    request: &ChatRequest,
+    report: Option<Report<'_>>,
+) -> Result<String, AiError> {
+    let Some(report) = report else { return model.complete(request).await };
+    let mut stream = model.stream(request).await?;
+    let mut text = String::new();
+    while let Some(piece) = stream.next().await {
+        match piece {
+            Ok(piece) => {
+                report(Piece::Text(&piece));
+                text.push_str(&piece);
+            }
+            Err(error) if error.is_transient() => {
+                tracing::warn!(model = %model.info(), %error, "the stream broke off, asking again");
+                report(Piece::Again);
+                return model.complete(request).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(text)
 }
 
 fn parse<T: DeserializeOwned>(reply: &str) -> Result<T, String> {

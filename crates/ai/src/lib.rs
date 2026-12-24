@@ -17,7 +17,7 @@ pub use claude::ClaudeModel;
 pub use fallback::FallbackModel;
 pub use gemini::GeminiModel;
 pub use openai::OpenAiModel;
-pub use structured::{complete_json, extract_json};
+pub use structured::{Piece, complete_json, extract_json, stream_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatRole {
