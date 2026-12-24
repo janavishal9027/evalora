@@ -580,8 +580,11 @@ async fn a_new_link_or_question_replaces_the_old_one(pool: PgPool) {
     candidate.see("1 question").await;
     candidate.goto(&link(&two)).await;
     candidate.see("2 questions").await;
-    candidate.goto(&link(&one)).await;
-    candidate.see("1 question").await;
+    // The same for the links in emails, where the older one may have expired.
+    candidate.goto(&format!("{}/verify-email?token=old", app.url)).await;
+    candidate.gone("Checking the link").await;
+    candidate.goto(&app.mailed_link(&ana.email, "/verify-email").await).await;
+    candidate.see("Your email address is confirmed.").await;
     candidate.goto(&link(&two)).await;
     candidate.see("2 questions").await;
 

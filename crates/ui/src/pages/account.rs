@@ -321,12 +321,11 @@ pub fn ForgotPassword() -> Element {
 }
 
 #[component]
-pub fn ResetPassword(token: String) -> Element {
+pub fn ResetPassword(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let action = use_action();
     let navigator = use_navigator();
     let mut password = use_signal(String::new);
-    let token = use_signal(|| token);
     rsx! {
         Entrance { title: "Choose a new password", text: "This signs you out everywhere else.",
             form {
@@ -350,10 +349,10 @@ pub fn ResetPassword(token: String) -> Element {
 }
 
 #[component]
-pub fn VerifyEmail(token: String) -> Element {
+pub fn VerifyEmail(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let result = use_resource(move || {
-        let body = Body::json(&TokenRequest { token: token.clone() });
+        let body = Body::json(&TokenRequest { token: token() });
         async move { app.api.live::<()>(Method::POST, "/auth/verify-email", None, body).await }
     });
     let result = result.read().clone();
@@ -371,11 +370,10 @@ pub fn VerifyEmail(token: String) -> Element {
 
 /// Accepts a team invitation. The shell asks for sign-in first and returns here.
 #[component]
-pub fn Join(token: String) -> Element {
+pub fn Join(token: ReadSignal<String>) -> Element {
     let app = use_app();
     let action = use_action();
     let navigator = use_navigator();
-    let token = use_signal(|| token);
     let email = app.me().map(|me| me.email).unwrap_or_default();
     rsx! {
         Empty { icon: Icon::Users, title: "You've been invited to a team", text: "You are signed in as {email}. Accept to see the team's interviews.",
