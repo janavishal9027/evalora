@@ -141,7 +141,7 @@ sequenceDiagram
 
 ## Video
 
-The app records the camera and a shared screen separately, in segments of a minute, and uploads them, so a dropped connection loses at most the last one. A team member can watch live over a peer-to-peer WebRTC connection, with the screen next to the camera; the server only relays signalling messages. Evalora does not implement a media server.
+The app records the camera and a shared screen separately, in segments of a minute, and uploads them, so a dropped connection loses at most the last one. It records H.264 in MP4 where the web view can. VP8, the usual choice in browsers, kept three of four processor cores busy with two recordings at once, and lost pictures. A team member can watch live over a peer-to-peer WebRTC connection, with the screen next to the camera; the server only relays signalling messages. Evalora does not implement a media server.
 
 ## Anti-cheating
 

@@ -177,8 +177,11 @@ pub fn MenuItem(
 #[component]
 pub fn Toasts() -> Element {
     let mut toasts = use_app().toasts;
+    // In an interview, the button that sends an answer is at the bottom right.
+    let place =
+        "right-4 bottom-4 [:root:has([data-answer])_&]:top-16 [:root:has([data-answer])_&]:bottom-auto";
     rsx! {
-        div { class: "no-print pointer-events-none fixed right-4 bottom-4 z-50 grid w-[min(24rem,calc(100%-2rem))] gap-2", role: "status", "aria-live": "polite",
+        div { class: "no-print pointer-events-none fixed z-50 grid w-[min(24rem,calc(100%-2rem))] gap-2 {place}", role: "status", "aria-live": "polite",
             for toast in toasts() {
                 div { key: "{toast.id}", class: "pointer-events-auto flex items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3 shadow-float animate-in",
                     if toast.tone == Tone::Good {

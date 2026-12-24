@@ -45,11 +45,12 @@ if (!window.evalora) {
   })[error?.name] ?? "The device could not be started.";
   /** Resolves for each kind when all of its latest recording is there. */
   const finishing = new Map();
-  /** Ends a recording. Pictures wait to be encoded, for seconds on a busy computer, and
-      stopping at once would lose them. So it pauses first and stops when nothing more comes. */
+  /** Ends a recording. Pictures wait to be encoded, for seconds on a busy computer. MP4 keeps
+      them, but a WebM file that stops at once would lose them. So it pauses first and stops
+      when nothing more comes. */
   const finish = async (recorder, parts, stopped) => {
     const size = () => parts.reduce((sum, part) => sum + part.size, 0);
-    if (recorder.state === "recording") recorder.pause();
+    if (recorder.state === "recording" && recorder.mimeType.includes("webm")) recorder.pause();
     for (let quiet = 0, tries = 0; recorder.state === "paused" && quiet < 3 && tries < 50; tries++) {
       const before = size();
       recorder.requestData();
@@ -59,7 +60,10 @@ if (!window.evalora) {
     if (recorder.state !== "inactive") recorder.stop();
     await stopped;
   };
-  const recorderType = (kinds) => kinds.find((kind) => window.MediaRecorder?.isTypeSupported(kind));
+  const recorderTypes = (kinds) => kinds.filter((kind) => window.MediaRecorder?.isTypeSupported(kind));
+  // H.264 first: with VP8, two recordings keep a computer with four cores busy and lose pictures.
+  const VIDEO = ["video/mp4;codecs=avc1.42E028,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
+  const AUDIO = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
 
   /** Texts copied inside an interview that blocks every other paste, or null. */
   let copies = null;
@@ -409,17 +413,19 @@ if (!window.evalora) {
     record: async (bridge, { kind, seconds }) => {
       const video = kind !== "audio";
       const stream = kind === "screen" ? media.screen : media.stream;
-      const type = recorderType(video ? ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"] : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
-      if (!type || !stream) return post(bridge, { error: "This device can't record." });
+      const types = recorderTypes(video ? VIDEO : AUDIO);
+      if (!types.length || !stream) return post(bridge, { error: "This device can't record." });
       const tracks = stream.getTracks().filter((track) => video || track.kind === "audio");
       let on = true, over = () => {}, complete, saved = Promise.resolve();
       finishing.set(kind, new Promise((resolve) => { complete = resolve; }));
       begin(`record-${kind}`, () => { on = false; over(); });
       try {
-        while (on && tracks.some((track) => track.readyState === "live")) {
-          const parts = [];
+        while (on && types.length && tracks.some((track) => track.readyState === "live")) {
+          const parts = [], [type] = types;
           const recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: type, videoBitsPerSecond: 600000, audioBitsPerSecond: 48000 });
           recorder.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
+          // Some computers list a format that their encoder then refuses.
+          recorder.onerror = () => { types.shift(); };
           const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
           const ended = new Promise((resolve) => { over = resolve; });
           recorder.start();
@@ -436,7 +442,7 @@ if (!window.evalora) {
         }
         await saved;
       } finally { complete(); }
-      post(bridge, { done: true });
+      post(bridge, types.length ? { done: true } : { error: "This device can't record." });
     },
 
     /** The candidate's side of live observation: one connection per observer. */
@@ -549,7 +555,7 @@ if (!window.evalora) {
       }
       let stream;
       try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch (problem) { return post(bridge, { error: reason(problem) }); }
-      const type = recorderType(["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]);
+      const [type] = recorderTypes(AUDIO);
       const parts = [];
       const recorder = new MediaRecorder(stream, { mimeType: type });
       recorder.ondataavailable = ({ data }) => parts.push(data);

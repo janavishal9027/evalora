@@ -464,11 +464,14 @@ async fn record(talk: Talk, kind: RecordingKind, mut active: Signal<u32>) {
         }
         let bytes = BASE64_STANDARD.decode(segment.data).unwrap_or_default();
         let content_type = segment.r#type.split(';').next().unwrap_or_default().to_owned();
+        // Another part of the same recording may have taken the number, or the server is busy.
+        let passing =
+            |failure: &Failure| matches!(failure.code.as_str(), "offline" | "conflict" | "internal");
         for wait in [500, 2_000, 8_000, 0] {
             let body = Body::Raw { content_type: content_type.clone(), bytes: bytes.clone() };
             match talk.call::<()>(Method::POST, &path, body).await {
                 Ok(()) => break,
-                Err(failure) if wait == 0 || failure.code != "offline" => {
+                Err(failure) if wait == 0 || !passing(&failure) => {
                     app.toast(
                         Tone::Bad,
                         format!("Part of the recording could not be saved. {}", failure.message),
@@ -1070,6 +1073,7 @@ fn Conversation(talk: Talk) -> Element {
         }
         form {
             class: "border-t border-line p-3 md:p-4",
+            "data-answer": true,
             onsubmit: move |event| { event.prevent_default(); send(); },
             div { class: "mb-2 empty:hidden", Problem { message: talk.turn.message() } }
             div { class: "flex items-end gap-2",
