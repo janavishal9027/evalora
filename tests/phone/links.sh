@@ -3,9 +3,10 @@
 #
 # Checks an app that is installed on the running emulator or simulator: a link
 # starts it, a second link reaches the open app, and both times it asks the
-# server in the link and draws the answer.
+# server in the link and draws the answer. On Android, also the Back button.
 set -euo pipefail
 cd "$(dirname "$0")"
+trap 'echo "links.sh stopped at line $LINENO: $BASH_COMMAND"' ERR
 
 platform=$1
 app=io.github.janavishal9027.evalora
@@ -39,7 +40,7 @@ wait_for() {
     if "$@"; then return; fi
     sleep 2
   done
-  echo "::error::$platform: waited for $what. Request: $(head -c 300 "$work/request" | tr '\r\n' '  '). Screen: $(screen 2>&1 | tr '\n' ' ' | head -c 1500)"
+  echo "$platform: waited for $what. Requests: $(tr '\n' ',' < "$work/requests"). Screen: $(screen 2>&1 | tr '\n' ' ' | head -c 1500)"
   exit 1
 }
 
@@ -47,18 +48,28 @@ shows() {
   screen > "$work/text" 2> /dev/null && grep -q "$1" "$work/text"
 }
 
+arrives() {
+  wait_for "the request" grep -q "/public/interviews/$1-link " "$work/requests"
+  wait_for "the message" shows "The $1 link arrived"
+}
+
+touch "$work/requests"
+python3 server.py "$port" "$work/requests" &
+trap 'kill %1' EXIT
+
 for name in first second; do
-  # Answers one request with a message that only this link leads to.
-  body="{\"error\":{\"code\":\"not_found\",\"message\":\"The $name link arrived.\"}}"
-  printf 'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
-    "${#body}" "$body" | nc -4 -l "$port" > "$work/request" &
   open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2F$name-link"
-  wait_for "the request" grep -q "GET /api/v1/public/interviews/$name-link " "$work/request"
-  wait_for "the message" shows "The $name link arrived"
-  echo "::notice::$platform: the $name link arrived, sent by $(grep -i '^user-agent' "$work/request" | tr -d '\r')"
+  arrives "$name"
+  echo "::notice::$platform: the $name link arrived, sent by $(tail -n 1 "$work/requests")"
 done
 
 if [ "$(windows)" != 1 ]; then
-  echo "::error::$platform: the second link opened a second copy of the app"
+  echo "$platform: the second link opened a second copy of the app"
   exit 1
+fi
+
+if [ "$platform" = android ]; then
+  adb shell input keyevent BACK
+  arrives first
+  echo "::notice::android: the Back button returned to the first link"
 fi

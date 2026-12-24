@@ -110,7 +110,7 @@ jobs:
           Start-Service $service.Name
           "DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres" >> $env:GITHUB_ENV
       - name: Interface tests
-        run: cargo test --locked --package evalora-api --test windows_app -- --ignored --test-threads=2
+        run: tests/explain.sh cargo test --locked --package evalora-api --test windows_app -- --ignored --test-threads=2
         env:
           EVALORA_SHOTS: ${{ runner.temp }}/screenshots
       - uses: actions/upload-artifact@v7
@@ -161,25 +161,16 @@ jobs:
       - name: Start an emulator
         if: startsWith(matrix.target, 'x86_64')
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          tools=$ANDROID_HOME/cmdline-tools/latest/bin
-          image="system-images;android-34;google_apis;x86_64"
-          yes | "$tools/sdkmanager" --install emulator "$image" > /dev/null
-          echo no | "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_6
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          tests/explain.sh tests/phone/start-emulator.sh
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
-            'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
       - name: Open links in the app
         if: startsWith(matrix.target, 'x86_64')
         run: |
           adb install "$(find target/dx/evalora -name '*.apk' | head -n 1)"
-          tests/phone/links.sh android
+          tests/explain.sh tests/phone/links.sh android
       - name: What the phone logged
         if: failure() && startsWith(matrix.target, 'x86_64')
-        run: adb logcat -d | grep -iE "evalora|dioxus|AndroidRuntime|RustStdoutStderr" | tail -n 200
+        run: adb logcat -d | grep -iE "evalora|dioxus|AndroidRuntime|RustStdoutStderr|chromium" | tail -n 200
 
   ios:
     runs-on: macos-latest
@@ -208,8 +199,8 @@ jobs:
       - name: Open links in the app
         run: |
           app=$(find target/dx/evalora -name '*.app' -type d | head -n 1)
-          xcrun simctl install booted "$app"
-          tests/phone/links.sh ios
+          tests/explain.sh xcrun simctl install booted "$app"
+          tests/explain.sh tests/phone/links.sh ios
       - uses: actions/upload-artifact@v7
         with:
           name: evalora-ios-simulator
