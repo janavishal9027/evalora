@@ -2,7 +2,6 @@ package dev.dioxus.main
 
 import android.content.ContentValues
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
@@ -26,7 +25,8 @@ private var used = false
  * button and files to save. The other half is `system` in `browser.js`.
  *
  * The Rust side starts with the first window and can't move to another one, so
- * every window gets a process of its own.
+ * every window gets a process of its own. When the process ends and its window is
+ * still wanted, Android starts a new one: see `stateNotNeeded` in the manifest.
  */
 class MainActivity : WryActivity() {
     private var page: WebView? = null
@@ -37,13 +37,10 @@ class MainActivity : WryActivity() {
     override val handleBackNavigation = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (used) endProcess()
+        used = true
         // A restored app has already followed its link.
         if (savedInstanceState == null) take(intent)
-        if (used) {
-            openAgain()
-            endProcess()
-        }
-        used = true
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -58,17 +55,10 @@ class MainActivity : WryActivity() {
     }
 
     override fun onDestroy() {
-        // Android closes the window only to open it again.
-        if (isChangingConfigurations) openAgain()
-        // Dioxus would do the same, but while its threads are still running, which
+        // Dioxus would do this too, but while its threads are still running, which
         // Android takes for a crash.
         endProcess()
         super.onDestroy()
-    }
-
-    /** Asks Android for a new window, with the link that the page hasn't received yet. */
-    private fun openAgain() {
-        startActivity(Intent.makeRestartActivityTask(componentName).setData(link?.let(Uri::parse)))
     }
 
     private fun endProcess() = Process.killProcess(Process.myPid())

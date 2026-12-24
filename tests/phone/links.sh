@@ -4,7 +4,8 @@
 # Checks an app that is installed on the running emulator or simulator: a link
 # starts it, a second link reaches the open app, and both times it asks the
 # server in the link and draws the answer. On Android, also the Back button, a new
-# system theme, a second window, several first starts, and closing the app at once.
+# system theme, a second window, the end of the app's process, several first starts,
+# and closing the app at once.
 set -euo pipefail
 cd "$(dirname "$0")"
 trap 'echo "links.sh stopped at line $LINENO: $BASH_COMMAND"' ERR
@@ -27,6 +28,11 @@ case "$platform" in
       # Such as "Killing ... depends on provider ... in dying proc".
       adb logcat -d -b system | grep -E "ActivityManager.*($app|dying)" | tail -n 14 | note "What Android did"
       adb logcat -d -b events | grep -E "(am|wm)_[a-z_]+ *:.*$app" | tail -n 18 | note "The app's events"
+    }
+    forget() {
+      adb shell pm clear "$app" > /dev/null
+      # Android goes on cleaning up, and would also remove a window that is opened now.
+      sleep 3
     }
     windows() { adb shell dumpsys activity activities | grep -c "Hist .*$app"; }
     ;;
@@ -77,6 +83,18 @@ touch "$work/requests"
 python3 server.py "$port" "$work/requests" &
 trap 'kill %1' EXIT
 
+if [ -n "${STRESS:-}" ]; then
+  for number in 1 2 3 4 5; do
+    forget
+    open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fstress$number-link"
+    for _ in 1 2 3 4 5 6 7 8; do adb shell am force-stop com.google.android.gms; sleep 1.5; done
+    arrives "stress$number"
+    kills=$(adb logcat -d -b system | grep -c "Killing .*:$app/.* depends on" || true)
+    echo "::notice::android ($SECONDS s): start $number worked, Android ended the app $kills times so far"
+  done
+  exit
+fi
+
 for name in first second; do
   open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2F$name-link"
   arrives "$name"
@@ -100,7 +118,12 @@ if [ "$platform" = android ]; then
     adb shell cmd overlay enable-exclusive --category "com.android.internal.systemui.navbar.$bar"
     sleep 5
   done
-  if [ "$(adb shell pidof "$app")" != "$process" ] || ! shows "The first link arrived"; then
+  if [ -n "${EXPECT_RESTART:-}" ]; then
+    arrives first
+    now=$(adb shell pidof "$app")
+    echo "::notice::android ($SECONDS s): the theme replaced process $process by $now, and the app came back"
+    [ "$now" != "$process" ]
+  elif [ "$(adb shell pidof "$app")" != "$process" ] || ! shows "The first link arrived"; then
     phone_log || true
     echo "android: a new theme restarted the app. Screen: $(tr '\n' ' ' < "$work/text")"
     exit 1
@@ -112,16 +135,23 @@ if [ "$platform" = android ]; then
   arrives again
   echo "::notice::android ($SECONDS s): a second window replaced the first one"
 
+  # Android ends the process of an open app when memory runs out, or when another app
+  # that it was using ends. It should then open the app again, with the same link.
+  : > "$work/requests"
+  adb shell su 0 kill -9 "$(adb shell pidof "$app")"
+  arrives again
+  echo "::notice::android ($SECONDS s): the app came back after its process ended"
+
   # The first start sets up the web view, so it is the one most likely to go wrong.
   for number in 1 2 3 4; do
-    adb shell pm clear "$app" > /dev/null
+    forget
     open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fstart$number-link"
     arrives "start$number"
   done
   echo "::notice::android ($SECONDS s): four more first starts worked"
 
   # The app has only just saved which server the link belongs to.
-  adb shell pm clear "$app" > /dev/null
+  forget
   open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fsaved-link"
   asks_for saved
   adb shell am force-stop "$app"
@@ -129,17 +159,9 @@ if [ "$platform" = android ]; then
   wait_for "the saved server" shows "$host:$port"
   echo "::notice::android ($SECONDS s): the app remembered the server after it was closed at once"
 
-  for number in 1 2 3; do
-    adb shell pm clear "$app" > /dev/null
-    open_link "evalora://open?link=http%3A%2F%2F$host%3A$port%2Fi%2Fstress$number-link"
-    for _ in 1 2 3 4 5 6 7 8; do adb shell am force-stop com.google.android.gms; sleep 1.5; done
-    arrives "stress$number"
-  done
-  echo "::notice::android ($SECONDS s): the app started while Play services kept restarting"
-
-  if adb logcat -d -b crash | grep "$app" || adb logcat -d -b system | grep "Killing .*:$app/.* depends on"; then
+  if adb logcat -d -b crash | grep "$app"; then
     phone_log || true
-    echo "android: the app crashed during the test, or ended together with another one"
+    echo "android: the app crashed during the test"
     exit 1
   fi
 fi

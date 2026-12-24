@@ -83,9 +83,12 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 - Back returns to the first link;
 - the app stays open while the system's theme changes;
 - a second window can replace the first one;
+- the app comes back when its process ends;
 - the app starts four more times without its data, like after installing it;
 - it remembers what it saved just before it was closed;
 - Android recorded no crash.
+
+The emulator runs without Google Play services, because they restart several times on a new phone, which can end the app at any moment of the test.
 
 | Suite | Covers |
 |---|---|
@@ -95,7 +98,7 @@ Set `EVALORA_SHOTS` to an absolute folder path to keep a screenshot of every scr
 | `crates/api/tests/security.rs` | Access between organizations, token replay, browser sign-in, link pages, API key limits, consent, private addresses |
 | `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, a second link while the first is open, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone after the voice connection was lost and started again, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
 | `apps/desktop/src/instance.rs` | A second start hands its link to the open window |
-| `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing. Android: the Back button, a change of theme, a second window, and what the app remembers |
+| `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing. Android: the Back button, a change of theme, a second window, the end of its process, and what the app remembers |
 
 ## Conventions
 

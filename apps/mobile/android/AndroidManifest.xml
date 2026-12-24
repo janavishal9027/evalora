@@ -3,11 +3,10 @@
      launchMode, so a link reaches the running app and not a second copy of it;
      configChanges for everything that would otherwise close and reopen the window,
      such as another theme, font size or SIM card, in the middle of an interview;
-     allowBackup, which would copy the sign-in to the owner's cloud backup;
-     the provider without EmojiCompat, which loads a font from Google Play services.
-     Android ends the app if they restart during that, and the web view has emoji. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+     stateNotNeeded, so Android opens the app again if its process ends while people
+     use it. Otherwise they would suddenly see their home screen;
+     allowBackup, which would copy the sign-in to the owner's cloud backup. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -34,6 +33,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
+            android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />
@@ -48,12 +48,5 @@
                 <data android:scheme="evalora" />
             </intent-filter>
         </activity>
-        <provider
-            android:name="androidx.startup.InitializationProvider"
-            android:authorities="${applicationId}.androidx-startup"
-            android:exported="false"
-            tools:node="merge">
-            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
-        </provider>
     </application>
 </manifest>
