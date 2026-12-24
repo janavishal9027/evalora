@@ -20,12 +20,12 @@ case "$platform" in
     host=10.0.2.2
     open_link() { adb shell "am start -W -a android.intent.action.VIEW -d '$1'"; }
     screen() { adb exec-out uiautomator dump /dev/tty | grep -oE '(text|package)="[^"]+"' | uniq; }
-    # Crashes, and what Android did with the app and the home screen.
     phone_log() {
-      adb logcat -d -b crash | tail -n 25 | cut -c1-160
-      adb logcat -d -s RustStdoutStderr | tail -n 8 | cut -c1-160
-      adb logcat -d -b system,events | grep -E "$app|am_(crash|anr|proc_died|kill|low_memory)|wm_(set_resumed|stop)" |
-        tail -n 25 | cut -c1-160
+      adb logcat -d -b crash | tail -n 18 | note "Crashes"
+      adb logcat -d -s RustStdoutStderr | tail -n 8 | note "Messages from Rust"
+      # Such as "Killing ... depends on provider ... in dying proc".
+      adb logcat -d -b system | grep -E "ActivityManager.*($app|dying)" | head -n 14 | note "What Android did"
+      adb logcat -d -b events | grep -E "(am|wm)_[a-z_]+ *:.*$app" | head -n 18 | note "The app's events"
     }
     windows() { adb shell dumpsys activity activities | grep -c "Hist .*$app"; }
     ;;
@@ -41,6 +41,11 @@ case "$platform" in
     phone_log() { :; }
     ;;
 esac
+
+# Puts its input on the run's summary page.
+note() {
+  echo "::warning::$1:%0A$(cut -c1-220 | tr -d '\r' | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+}
 
 # Repeats a command until it succeeds, for up to a minute and a half.
 wait_for() {
