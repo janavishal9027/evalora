@@ -109,7 +109,7 @@ impl From<AiError> for ApiError {
         }
         match error {
             AiError::NotConfigured => {
-                Self::Unavailable("Add an AI provider in Project settings to use this feature.")
+                Self::Unavailable("This needs an AI provider with a chat model. Add one in Project Settings.")
             }
             other => Self::Upstream(other.to_string()),
         }

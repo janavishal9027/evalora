@@ -510,6 +510,9 @@ fn Providers() -> Element {
                     if list.is_empty() {
                         Empty { icon: Icon::Sparkles, title: "No provider yet", text: "Until you add one, interviews follow your script word for word, and there are no generated questions, reports or coaching." }
                     }
+                    if !list.is_empty() && !list.iter().any(|provider| provider.is_enabled && !provider.chat_model.is_empty()) {
+                        Notice { shade: Shade::Warn, "None of these has a chat model, so Evalora can't write questions, reports or coaching. Add a provider with a chat model, or add the model to one of these." }
+                    }
                     ul { class: "divide-y divide-line",
                         for (index , provider) in list.into_iter().enumerate() {
                             ProviderRow { key: "{provider.id}", provider, position: index + 1, providers, onedit: move |provider| editing.set(Some(Some(provider))) }
@@ -588,7 +591,7 @@ fn ProviderRow(
             }
             if removing() {
                 Confirm {
-                    title: "Remove {provider.name}?", text: "Its key is deleted. Interviews use the next provider, or your script if there is none.", action: "Remove",
+                    title: "Remove {provider.name}?", text: "Its key is deleted, and you need it again to add the provider back. Evalora uses the next provider with the same kind of model, if there is one.", action: "Remove",
                     onclose: move |()| removing.set(false),
                     onconfirm: move |()| testing.run(async move {
                         removing.set(false);
