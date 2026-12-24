@@ -13,3 +13,6 @@ long_description = "Intelligent Interviews. Smarter Evaluations."
 icon_path = "icons/icon.ico"
 # Fetches WebView2 only where it is missing. The default adds all of it, about 235 MB.
 webview_install_mode = { DownloadBootstrapper = { silent = true } }
+
+[bundle.windows.nsis]
+installer_hooks = "installer/links.nsh"
