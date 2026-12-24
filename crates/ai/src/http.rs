@@ -32,7 +32,7 @@ pub(crate) async fn check(response: Response) -> Result<Response, AiError> {
 fn failure(status: StatusCode, body: &str) -> AiError {
     match status {
         StatusCode::UNAUTHORIZED => AiError::Unauthorized,
-        StatusCode::TOO_MANY_REQUESTS => AiError::RateLimited,
+        StatusCode::TOO_MANY_REQUESTS => AiError::RateLimited(error_message(body)),
         StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => AiError::Timeout,
         _ => AiError::Provider { status: status.as_u16(), message: error_message(body) },
     }
@@ -167,7 +167,9 @@ mod tests {
         let reply = |text: &str| reply_error(&serde_json::from_str(text).unwrap());
         assert_eq!(reply(r#"{"choices":[{"message":{"content":"OK"}}]}"#), None);
         assert_eq!(reply(r#"{"error":null,"choices":[]}"#), None);
-        assert_eq!(reply(r#"{"error":{"code":429,"message":"Slow down"}}"#), Some(AiError::RateLimited));
+        let limited = AiError::RateLimited("Daily limit reached".into());
+        assert!(limited.is_transient());
+        assert_eq!(reply(r#"{"error":{"code":429,"message":"Daily limit reached"}}"#), Some(limited));
         let lost = AiError::Provider { status: 502, message: "Provider disconnected".into() };
         assert_eq!(
             reply(r#"{"error":{"code":"server_error","message":"Provider disconnected"}}"#),

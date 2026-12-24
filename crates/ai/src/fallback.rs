@@ -105,7 +105,7 @@ mod tests {
     async fn retries_transient_errors_on_the_same_model() {
         let model = chain(vec![Scripted::model(
             "a",
-            vec![Err(AiError::RateLimited), Err(AiError::Timeout), Ok("done")],
+            vec![Err(AiError::RateLimited("busy".into())), Err(AiError::Timeout), Ok("done")],
         )]);
         assert_eq!(model.complete(&request()).await, Ok("done".into()));
     }

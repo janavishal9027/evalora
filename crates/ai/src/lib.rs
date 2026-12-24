@@ -88,8 +88,10 @@ pub enum AiError {
     Unauthorized,
     #[error("This provider needs an API key.")]
     MissingKey,
-    #[error("The provider is rate limiting requests.")]
-    RateLimited,
+    /// With the provider's reason, because a used-up daily limit and a busy
+    /// model need different answers.
+    #[error("The provider is limiting requests: {0}")]
+    RateLimited(String),
     #[error("The provider took too long to answer.")]
     Timeout,
     #[error("The provider could not be reached.")]
@@ -106,7 +108,7 @@ pub enum AiError {
 
 impl AiError {
     pub(crate) fn is_transient(&self) -> bool {
-        matches!(self, Self::RateLimited | Self::Timeout | Self::Unreachable)
+        matches!(self, Self::RateLimited(_) | Self::Timeout | Self::Unreachable)
             || matches!(self, Self::Provider { status, .. } if *status >= 500)
     }
 }

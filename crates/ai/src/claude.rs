@@ -61,15 +61,16 @@ fn is_older_model(model: &str) -> bool {
     .any(|prefix| model.starts_with(prefix))
 }
 
+fn short(error: &impl ToString) -> String {
+    error.to_string().chars().take(300).collect()
+}
+
 fn translate(error: CallError) -> AiError {
     match error {
         CallError::Api(error) => match error.kind() {
             ApiErrorKind::Authentication => AiError::Unauthorized,
-            ApiErrorKind::RateLimit => AiError::RateLimited,
-            _ => AiError::Provider {
-                status: error.status().as_u16(),
-                message: error.to_string().chars().take(300).collect(),
-            },
+            ApiErrorKind::RateLimit => AiError::RateLimited(short(&error)),
+            _ => AiError::Provider { status: error.status().as_u16(), message: short(&error) },
         },
         CallError::Timeout(_) => AiError::Timeout,
         _ => AiError::Unreachable,

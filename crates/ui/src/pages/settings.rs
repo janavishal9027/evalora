@@ -649,7 +649,7 @@ fn ProviderForm(
     let has_speech = !matches!(value.kind, ProviderKind::Claude | ProviderKind::Gemini);
     let example = match value.kind {
         ProviderKind::Claude => "claude-opus-5-6",
-        ProviderKind::OpenRouter => "vendor/model:free",
+        ProviderKind::OpenRouter => "openrouter/free",
         ProviderKind::HuggingFace => "vendor/model",
         ProviderKind::Ollama => "The name shown by: ollama list",
         _ => "The model name from your provider",
@@ -661,7 +661,7 @@ fn ProviderForm(
     };
     let about = match value.kind {
         ProviderKind::OpenRouter => {
-            "Copy model IDs from openrouter.ai/models. Chat models ending in :free cost nothing, up to a number of requests a day that OpenRouter sets. Speech needs credit on your account, even for free models."
+            "For free chat, enter openrouter/free: OpenRouter then picks a free model that is available. You can also copy a model ID from openrouter.ai/models. Free models have a number of requests a day that OpenRouter sets. Speech needs credit on your account, even for free models."
         }
         ProviderKind::HuggingFace => {
             "Use a token that may call Inference Providers, and model IDs from huggingface.co/models. Hugging Face needs credit on your account."
