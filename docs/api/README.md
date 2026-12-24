@@ -1,6 +1,6 @@
 # API
 
-The web, desktop and Android apps use the same REST API that is open to you. Every path starts with `/api/v1`.
+The Windows, Android and iOS apps use the same REST API that is open to you. Every path starts with `/api/v1`.
 
 The server publishes a complete OpenAPI 3.1 description of itself at `/api/v1/openapi.json`. It is generated from the running routes, so it always matches the version you have. Import it into a tool such as Postman or Insomnia, or generate a client from it.
 
@@ -22,7 +22,7 @@ A key acts as the person who created it, with their current role, but only insid
 | Token | Who has it | Lasts |
 |---|---|---|
 | Access token | A signed-in person | 15 minutes |
-| Refresh token | The person's device. In browsers, a cookie that scripts can't read | 30 days, replaced on each use |
+| Refresh token | The person's device | 30 days, replaced on each use |
 | Session token | A candidate. Reaches one interview session and nothing else | Until an hour after the interview ends |
 
 WebSocket connections send the token as the second subprotocol: `Sec-WebSocket-Protocol: evalora, <token>`.
@@ -82,8 +82,9 @@ curl "$API/sessions/$SESSION" -H "$AUTH"
 | `POST` | `/auth/resend-verification` | Send the confirmation email again |
 | `POST` | `/auth/forgot-password` | Email a password reset link |
 | `POST` | `/auth/reset-password` | Choose a new password with an emailed token |
-| `GET` | `/auth/oauth/{provider}/start` | Redirect to Google or GitHub to sign in |
-| `GET` | `/auth/oauth/{provider}/callback` | Where Google or GitHub returns to |
+| `GET` | `/auth/oauth/{provider}/start` | Redirect a browser to Google or GitHub. `challenge` is the SHA-256 hash of the app's secret, as URL-safe Base64 |
+| `GET` | `/auth/oauth/{provider}/callback` | Where Google or GitHub returns to. Sends the browser to a page that opens the app with a code |
+| `POST` | `/auth/oauth/token` | Exchange the code and the app's secret for tokens. A code works once, for five minutes |
 
 ### Account
 

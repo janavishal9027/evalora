@@ -1,6 +1,6 @@
 # Deployment
 
-Evalora is one server program, a PostgreSQL database and a folder or S3 bucket for files. `.env.example` lists every setting.
+Evalora is one server program, a PostgreSQL database and a folder or S3 bucket for files. People use it through the [Windows](#windows), [Android](#android) and [iOS](#ios) apps. `.env.example` lists every setting.
 
 ## Docker Compose
 
@@ -8,17 +8,17 @@ Evalora is one server program, a PostgreSQL database and a folder or S3 bucket f
 cp .env.example .env
 ```
 
-Fill in `JWT_SECRET`, `ENCRYPTION_KEY` and `POSTGRES_PASSWORD`, set `PUBLIC_URL` to the address people will open, and start it:
+Fill in `JWT_SECRET`, `ENCRYPTION_KEY` and `POSTGRES_PASSWORD`, set `PUBLIC_URL` to the address the apps will connect to, and start it:
 
 ```sh
 docker compose up --build --detach
 ```
 
-The app listens on port 8080 of the same machine only. `DATABASE_URL`, `BIND_ADDR`, `STATIC_DIR` and `STORAGE_DIR` are set by Compose, so their values in `.env` are ignored.
+The server listens on port 8080 of the same machine only. `DATABASE_URL`, `BIND_ADDR` and `STORAGE_DIR` are set by Compose, so their values in `.env` are ignored.
 
 ### HTTPS
 
-Put a reverse proxy with a certificate in front of port 8080, set `PUBLIC_URL` to the `https://` address, and set `TRUST_PROXY=true`. Browsers allow the microphone and camera only over HTTPS or on `localhost`. The refresh cookie is marked `Secure` when `PUBLIC_URL` starts with `https://`.
+Put a reverse proxy with a certificate in front of port 8080, set `PUBLIC_URL` to the `https://` address, and set `TRUST_PROXY=true`. The phone apps can't run voice or video interviews without HTTPS, and passwords should never travel without it.
 
 The proxy must:
 
@@ -54,10 +54,15 @@ Piston needs a privileged container. That is a real risk if someone finds a way 
 
 ```sh
 cargo build --release --package evalora-server
-dx build --web --release --package evalora-web
 ```
 
-Copy `target/release/evalora-server` and the folder `target/dx/evalora-web/release/web/public`, set the variables from `.env.example`, and point `STATIC_DIR` at the folder.
+Copy `target/release/evalora-server`, set the variables from `.env.example`, and start it.
+
+## Giving people the apps
+
+Emails link to your server. The page there opens the app, and offers the downloads you name in `WINDOWS_APP_URL`, `ANDROID_APP_URL` and `IOS_APP_URL`. Set them before inviting anyone: without them, the page can only tell candidates that they need the app.
+
+Build the apps with `EVALORA_SERVER_URL=https://evalora.example.com` to fill in your server's address on the sign-in page. A link sets it too, so candidates never type it.
 
 ## Windows
 
@@ -65,7 +70,7 @@ Copy `target/release/evalora-server` and the folder `target/dx/evalora-web/relea
 dx bundle --desktop --release --package evalora-desktop --package-types nsis --out-dir dist
 ```
 
-This makes an installer for the current user. It is not signed, so Windows SmartScreen warns about it until you sign it with your own certificate. The app needs WebView2. Windows 11 includes it, and the installer downloads it where it is missing.
+This makes an installer for the current user. It also registers `evalora://` links, which the uninstaller removes. It is not signed, so Windows SmartScreen warns about it until you sign it with your own certificate. The app needs WebView2. Windows 11 includes it, and the installer downloads it where it is missing.
 
 ## Android
 
@@ -74,9 +79,30 @@ rustup target add aarch64-linux-android
 dx build --android --release --package evalora-mobile --target aarch64-linux-android
 ```
 
+- Android 10 or newer is required.
 - The server address must be `https://`. Android's web view refuses the unencrypted WebSocket that voice and video use.
 - Google Play needs a signed bundle. Add an `[android.signing]` section to `apps/mobile/Dioxus.toml` on the build machine and don't commit it, because it holds passwords.
-- `dx` 0.7.12 always writes its own launcher icon. Replace the `mipmap` files in the generated project before publishing.
+- `dx` 0.7.12 always writes its own launcher icon. Replace the `mipmap` files in the generated project before publishing. It also targets Android 14, and Google Play may ask for a newer version: set `target_sdk` and `compile_sdk` in `apps/mobile/Dioxus.toml`, then check that the status bar doesn't cover the app.
+
+## iOS
+
+This needs a Mac with Xcode. For the simulator:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+dx build --ios --package evalora-mobile --target aarch64-apple-ios-sim
+```
+
+For an iPhone or iPad:
+
+```sh
+dx build --ios --release --device --package evalora-mobile --target aarch64-apple-ios
+```
+
+- iOS installs only signed apps. That takes an [Apple Developer account](https://developer.apple.com/programs/), a certificate and a provisioning profile for `io.github.janavishal9027.evalora`, or for your own identifier in `apps/mobile/Dioxus.toml`.
+- Testers get the app through TestFlight, everyone else through the App Store. Apple reviews the app first, except for testers in your own team.
+- The server address must be `https://`, as on Android.
+- `dx` 0.7.12 adds no app icon, which the App Store requires. Add one to the app before signing it.
 
 ## Operating it
 
