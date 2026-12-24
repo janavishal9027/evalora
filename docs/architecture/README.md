@@ -91,6 +91,14 @@ Where that fails, people can paste the address into **Open a link** in the app. 
 
 Google and GitHub sign-in uses the same path. The app keeps a random secret and sends only its hash with the browser. The browser comes back with a code that works once, for five minutes, and only together with the secret. A code alone, for example from a link someone else sent, signs nobody in.
 
+## Drafting an interview
+
+`POST /orgs/{org}/interviews/generate` answers with one JSON object per line while the model writes: pieces of its reply, a note when it starts again, and finally the checked draft. The app reads the questions out of the unfinished text to show progress, and uses only the final draft. The server checks that draft against a schema, asks the model once to repair it, and saves nothing. *Refine with AI* sends the current draft back together with the wish.
+
+The app keeps the draft until the user accepts it. Accepting creates the interview, publishes it and opens its Sessions tab.
+
+Job descriptions can come from a web page. The server fetches it, because the app can't read other sites. It refuses private and local addresses, at every redirect too, and limits time and size, so the endpoint can't be used to reach the server's own network.
+
 ## Live interview engine
 
 The model writes the words; the server decides where the interview goes.
@@ -133,14 +141,29 @@ sequenceDiagram
 
 ## Video
 
-The app records the camera stream in short segments and uploads them, so a dropped connection loses seconds rather than the session. A team member can watch live over a peer-to-peer WebRTC connection; the server only relays signalling messages. Evalora does not implement a media server.
+The app records the camera and a shared screen separately, in segments of a minute, and uploads them, so a dropped connection loses at most the last one. A team member can watch live over a peer-to-peer WebRTC connection, with the screen next to the camera; the server only relays signalling messages. Evalora does not implement a media server.
+
+## Anti-cheating
+
+The rules live in `evalora-domain` (`InterviewSettings::notes_events`, `PublicInterview::needs_consent`), so the start page and the server agree on when a candidate has to consent. Everything else happens in the web view:
+
+| Rule | How |
+|---|---|
+| Entire screen | `getDisplayMedia`, then a check that a monitor was chosen and not a window. When sharing stops, a dialog covers the interview until it starts again |
+| No outside text | `browser.js` remembers what was copied inside the interview and stops every other paste and drop. The code editor's sandboxed frame runs the same function and exchanges copied text with the page |
+| Leaving | `visibilitychange` and `blur`. The dialog that chooses a screen also takes the focus, and doesn't count |
+| More screens | `screen.isExtended`, every ten seconds |
+
+These rules run on the candidate's own computer, and a second device is invisible to them. They raise the effort for cheating and can't rule it out, so events are signals for a person and never change a score.
 
 ## Web view interop
 
-Dioxus draws in the system's web view on all three platforms, so the same small JavaScript module works on each. It covers only what Rust cannot reach directly: microphone and camera capture, audio playback, WebRTC, the Monaco editor, visibility events and saving files. The whiteboard and charts are plain Dioxus SVG.
+Dioxus draws in the system's web view on all three platforms, so the same small JavaScript module works on each. It covers only what Rust cannot reach directly: microphone and camera capture, audio playback, screen sharing, WebRTC, the Monaco editor, visibility and clipboard events, and saving files. The whiteboard and charts are plain Dioxus SVG.
 
 - **Monaco** 0.52.2 loads from jsDelivr into a sandboxed frame with no access to the page, its storage or the API. If it can't load, a plain text field takes its place.
 - **Windows** serves the app from `http://dioxus.index.html`, which WebView2 does not treat as secure. `apps/desktop` passes a switch that trusts exactly this address, or the microphone and camera would be refused.
+- **Screen sharing** exists only in WebView2 on Windows. Android's web view offers the function but always refuses, and iOS has none, so anti-cheating interviews need a Windows computer.
+- **Dropdown lists** are drawn by the app's own styles where the web view supports `appearance: base-select`. Elsewhere, such as on iOS, the system shows its own list.
 - **Speech recognition** is missing from all three web views. Without a speech-to-text provider, candidates type.
 - **Android** uses its own manifest and `MainActivity.kt`, in `apps/mobile/android`, for links, the Back button and downloads. The manifest also keeps one running copy of the app, and keeps the sign-in out of cloud backups.
 - **Android** can close the app's window and open it again, for example after a change of theme. Dioxus 0.7 can't follow: its Rust side belongs to the first window and ends the process with it. The manifest therefore says that the app handles every such change itself. If Android replaces the window anyway, `MainActivity.kt` ends the process, and Android opens the app in a new one.

@@ -43,16 +43,18 @@ Email and password (Argon2id), Google and GitHub OAuth2 through the system brows
 There are no plans, credits, quotas, token limits or time limits, and no tables, endpoints or screens for them. An interview's *target duration* only guides the interviewer's pacing and never ends a session. Rate limits exist purely against abuse, and are the same for every account. Organizations bring their own AI provider keys and pay those providers directly.
 
 ### FR-3 Interviews
-Create, edit, archive, delete, duplicate, preview, publish and unpublish. Organize by project; search, filter and sort. Settings cover job context, language, AI name, persona and tone, follow-up depth, channels, criteria, candidate instructions, invite-only access, recording and integrity monitoring.
+Create, edit, archive, delete, duplicate, preview, publish and unpublish. Organize by project; search, filter by time, access and status, sort, view as cards or a table, and export to CSV. Each interview has its content, settings, sessions and practices in one place. Questions and criteria are cards that are edited where they are and save themselves; they can be dragged into another order and copied from the library or another interview. New interviews are invite-only until someone creates a shareable link. Settings cover job context, language, AI name, persona and tone, follow-up depth, channels, criteria, candidate instructions, invite-only access, recording and integrity monitoring.
 
 ### FR-4 AI generation
-Turn a natural-language brief, and optionally a job description, into a title, description, instructions, sections, questions, difficulty, expected answers, rubrics, follow-ups and criteria. Output is schema-validated. Nothing is saved until the user has reviewed it.
+Turn a natural-language brief, and optionally a job description and a resume, into a title, description, instructions, sections, questions, difficulty, expected answers, rubrics, follow-ups and criteria. Starting texts for common purposes mark what to replace. Job descriptions and resumes come from a file, a web page or pasted text.
+
+The questions appear while the model writes them. The user can edit the draft, describe a change for the AI to make, start again, or accept it, which creates and publishes the interview. Output is schema-validated. Nothing is saved until the user accepts it.
 
 ### FR-5 Questions
 Eight types: open-ended, single choice, multiple choice, coding, system design, whiteboard, behavioral and scenario. (Aural's research type is covered by the *research* interview kind and deep follow-ups.) Categories, difficulty, expected answer, rubric, reorder, duplicate, and a reusable library.
 
 ### FR-6 Candidates
-Manual entry, CSV/XLSX import, PDF resume upload with text and field extraction, and expiring single-candidate invitation links. Statuses: invited, not started, in progress, completed, reviewed, rejected.
+Manual entry, CSV/XLSX import, PDF resume upload with text and field extraction, and expiring single-candidate invitation links. An interview's Sessions tab adds and invites people in one step, up to 200 at a time, and lists everyone with score, duration, source and status, whether they were invited or used the shared link. Statuses: invited, not started, in progress, completed, reviewed, rejected.
 
 ### FR-7 Interview engine
 The engine, not the model, owns progress. It tracks the current question and the follow-up budget, and decides which moves the model may make. Sessions resume after a disconnect. If no AI provider is configured, the interview runs in *scripted mode*: questions are asked verbatim without follow-ups, and the interface says so.
@@ -61,7 +63,7 @@ The engine, not the model, owns progress. It tracks the current question and the
 Server-side voice activity detection, utterance segmentation, pluggable STT and TTS, sentence-by-sentence speech, interruption handling, silence prompts and reconnection. With no TTS provider configured, the device's own voices are used where the web view offers them. Without an STT provider, candidates type.
 
 ### FR-9 Video
-Camera and microphone preview, segmented recording uploads, and live observation by a team member over WebRTC, signalled through the server's WebSocket.
+Camera and microphone preview, segmented recording uploads of the camera and of a shared screen, and live observation of both by a team member over WebRTC, signalled through the server's WebSocket.
 
 ### FR-10 Assessments
 A code editor with test cases that run in an isolated sandbox, and a whiteboard with shapes, connectors, text, undo/redo and SVG export.
@@ -77,6 +79,8 @@ Save, categorize, tag with skills, search, edit, delete, generate with AI and re
 
 ### FR-14 Integrity monitoring
 Configurable logging of tab visibility, focus loss, paste, full-screen exit and media permission changes. Candidates see what is monitored and must consent first. The interface describes these events as signals, not proof of cheating.
+
+An optional anti-cheating mode goes further, in every channel. The camera, microphone and entire screen are required, and the interview waits while the screen isn't shared. Text can be pasted only if it was copied inside the interview. Leaving is noted and said to the candidate, and so is a second screen. Phones and tablets can't share their screen, so candidates need the Windows app for it, and the start page says so.
 
 ### FR-15 Notifications
 In-app notifications and an email outbox with retries, covering invitations, reminders, completions and team invites.

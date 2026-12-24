@@ -98,7 +98,7 @@ In CI, the Android builds take their libraries from [Google's copy of Maven Cent
 | `crates/database/tests` | Every repository, constraints, and that database values match the Rust enums |
 | `crates/api/tests/journey.rs` | Registration to report, invitations, voice over WebSocket, practice |
 | `crates/api/tests/security.rs` | Access between organizations, token replay, browser sign-in, link pages, API key limits, consent, private addresses |
-| `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, a second link while the first is open, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone after the voice connection was lost and started again, a recorded video interview with an observer, and 21 screens in dark, light and phone sizes |
+| `crates/api/tests/windows_app.rs` | The same journeys in the Windows app, starting it again and with a link, a second link while the first is open, Google and GitHub sign-in with a stand-in, an answer spoken into the microphone after the voice connection was lost and started again, a recorded video interview with an observer, an interview made by hand, one with anti-cheating, and 23 screens in dark, light and phone sizes |
 | `apps/desktop/src/instance.rs` | A second start hands its link to the open window |
 | `tests/phone/links.sh` | Android and iOS: installing, starting, links, network and drawing. Android: the Back button, a change of theme, a second window, the end of its process, and what the app remembers |
 

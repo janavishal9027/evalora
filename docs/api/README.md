@@ -62,6 +62,10 @@ curl "$API/orgs/$ORG/candidates" -H "$AUTH" -H 'Content-Type: application/json' 
 curl "$API/interviews/$INTERVIEW/invitations" -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{ "candidate_ids": ["'$CANDIDATE'"], "expires_in_days": 7, "send_email": true }'
 
+# Or add and invite new people in one step, up to 200 at a time.
+curl "$API/interviews/$INTERVIEW/invitations" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{ "people": [{ "name": "Noor Haddad", "email": "noor@example.com" }], "expires_in_days": 7, "send_email": true }'
+
 # 3. Later, find the session and read its transcript and report.
 curl "$API/orgs/$ORG/sessions?interview_id=$INTERVIEW" -H "$AUTH"
 curl "$API/sessions/$SESSION" -H "$AUTH"
@@ -148,17 +152,18 @@ curl "$API/sessions/$SESSION" -H "$AUTH"
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/orgs/{org}/interviews` | List interviews |
+| `GET` | `/orgs/{org}/interviews` | List interviews. `days`, `invite_only`, `status` and `search` filter; `sort` orders, such as `-created` |
 | `POST` | `/orgs/{org}/interviews` | Create an interview with its questions |
-| `POST` | `/orgs/{org}/interviews/generate` | Draft an interview from a brief. Nothing is saved |
+| `POST` | `/orgs/{org}/interviews/generate` | Draft an interview from a brief, or change a draft with `revise`. Nothing is saved. Send `Accept: application/x-ndjson` to follow the model while it writes |
 | `GET` | `/interviews/{id}` | Read an interview |
 | `PUT` | `/interviews/{id}` | Replace an interview's content |
 | `DELETE` | `/interviews/{id}` | Delete an interview with its sessions and recordings |
 | `PUT` | `/interviews/{id}/status` | Publish, unpublish or archive |
 | `POST` | `/interviews/{id}/duplicate` | Copy an interview as a new draft |
 | `POST` | `/interviews/{id}/preview` | Try an interview as a candidate. Previews are not counted |
+| `GET` | `/interviews/{id}/participants` | List everyone who was invited or took part, with totals |
 | `GET` | `/interviews/{id}/invitations` | List candidate invitations |
-| `POST` | `/interviews/{id}/invitations` | Invite candidates |
+| `POST` | `/interviews/{id}/invitations` | Invite candidates, or new people who are added first |
 | `POST` | `/invitations/{id}/resend` | Extend an invitation by 7 days and email it again |
 | `DELETE` | `/invitations/{id}` | Withdraw an invitation |
 
@@ -174,6 +179,13 @@ curl "$API/sessions/$SESSION" -H "$AUTH"
 | `GET` | `/orgs/{org}/question-categories` | List categories |
 | `POST` | `/orgs/{org}/question-categories` | Create a category |
 | `DELETE` | `/orgs/{org}/question-categories/{id}` | Delete a category. Its questions stay |
+
+### Documents
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/orgs/{org}/documents/text` | Read the text of an uploaded PDF. Nothing is saved |
+| `POST` | `/orgs/{org}/documents/link` | Read the text of a public web page or PDF. Nothing is saved |
 
 ### Candidates
 
@@ -214,7 +226,7 @@ curl "$API/sessions/$SESSION" -H "$AUTH"
 | `PUT` | `/live/answer` | Save choices, code or a drawing for a question |
 | `POST` | `/live/run-code` | Run code in the sandbox |
 | `POST` | `/live/events` | Report an integrity event |
-| `POST` | `/live/recordings` | Upload the next recording segment |
+| `POST` | `/live/recordings` | Upload the next segment of a recording: `kind` is `audio`, `video` or `screen` |
 | `POST` | `/live/complete` | End the interview |
 | `GET` | `/live/voice` | Talk with the interviewer (WebSocket) |
 | `GET` | `/live/signal` | WebRTC signalling for live observers (WebSocket) |

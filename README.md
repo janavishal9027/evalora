@@ -16,14 +16,14 @@ You host it yourself and connect your own AI provider. There are no plans, credi
 
 ## Features
 
-- **Interviews** from a description, a template or a blank page, with eight question types, follow-up depth, scoring criteria and a question library.
-- **Candidates** added by hand, from CSV or Excel files, or from a PDF resume, and invited with personal links that expire.
+- **Interviews** from a description, a template or a blank page. An AI drafts them while you watch, from your own words, a job description or a resume, and changes the draft when you ask. Eight question types, follow-up depth, scoring criteria and a question library.
+- **Candidates** added one by one, from CSV or Excel files, or from PDF resumes, and invited with personal links that expire. Each interview shows who was invited, who finished and how they scored.
 - **Live interviews** by chat, voice or video that survive a lost connection, with a code editor, a whiteboard and optional recording. Team members can watch a video interview live.
 - **Reports** with scores for each question and criterion, checked quotes, strengths and gaps. They never replace a person's decision.
 - **Practice** with coaching, sample answers, score history and a personal answer bank.
 - **Teams** with projects, five roles, an audit log and a [REST API](docs/api/README.md).
 - **AI providers**: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Hugging Face, Ollama, and anything compatible with OpenAI's API. If one fails, the next takes over.
-- **Integrity signals** such as leaving the page or pasting. Candidates agree to them first, and they are shown as signals, not as proof of cheating.
+- **Integrity signals** such as leaving the page or pasting. An optional anti-cheating mode also requires the camera, microphone and entire screen, and blocks pasting from outside. Candidates agree first, and everything noted is shown as a signal, not as proof of cheating.
 
 Evalora runs as an app on **Windows, Android and iOS**, for hiring teams and candidates alike. There is no web version: a link from an email opens a small page that starts the app or says where to get it. The phone apps have not been tried on a real device yet. The [roadmap](docs/roadmap.md) lists what has been checked and what has not.
 
