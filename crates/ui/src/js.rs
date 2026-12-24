@@ -1,5 +1,6 @@
 //! The bridge to `browser.js`, which wraps the browser features Dioxus lacks.
-//! The same script runs in a browser tab, in WebView2 and in Android's WebView.
+//! The apps draw in the system's web view: WebView2 on Windows, Android System
+//! WebView, and WKWebView on iOS. The same script runs in all of them.
 
 use dioxus::document::{Eval, eval};
 use serde::Serialize;

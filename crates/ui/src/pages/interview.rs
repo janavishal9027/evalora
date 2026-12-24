@@ -169,8 +169,8 @@ fn PreviewButton(id: Uuid, channels: Vec<Channel>) -> Element {
                         let start = StartSession { name: String::new(), email: String::new(), channel, consent: true };
                         match app.api.post::<SessionAccess>(&format!("/interviews/{id}/preview"), &start).await {
                             Ok(access) => {
-                                js::ask::<()>("setTab", ("live", access.token)).await;
-                                js::ask::<()>("setTab", ("live.back", Route::interview(id, "").to_string())).await;
+                                js::ask::<()>("set", ("live", access.token)).await;
+                                js::ask::<()>("set", ("live.back", Route::interview(id, "").to_string())).await;
                                 navigator.push(Route::LiveRoom {});
                             }
                             Err(failure) => app.fail(&failure),

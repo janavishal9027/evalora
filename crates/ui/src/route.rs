@@ -4,16 +4,19 @@
 use dioxus::prelude::*;
 use uuid::Uuid;
 
+use crate::links::Links;
 use crate::pages::{
     AnswerBank, CandidatePage, Dashboard, ForgotPassword, InterviewPage, Interviews, InvitedStart, Join,
-    LiveRoom, Login, NewInterview, NotFound, PracticeRoom, Practices, Profile, Projects, PublicStart,
-    Questions, Register, ResetPassword, SessionPage, Sessions, Settings, Support, VerifyEmail,
+    LiveRoom, Login, NewInterview, NotFound, OpenLink, PracticeRoom, Practices, Profile, Projects,
+    PublicStart, Questions, Register, ResetPassword, SessionPage, Sessions, Settings, SignedIn, Support,
+    VerifyEmail,
 };
 use crate::shell::Shell;
 
 #[derive(Clone, PartialEq, Debug, Routable)]
 #[rustfmt::skip]
 pub enum Route {
+    #[layout(Links)]
     #[layout(Shell)]
         #[redirect("/", || Route::Dashboard {})]
         #[route("/dashboard")]
@@ -49,8 +52,14 @@ pub enum Route {
         #[route("/practices/:id")]
         PracticeRoom { id: Uuid },
     #[end_layout]
-    #[route("/login?:error")]
-    Login { error: String },
+    #[route("/login")]
+    Login {},
+    /// Where the system browser returns to after Google or GitHub.
+    #[route("/signed-in?:code&:error")]
+    SignedIn { code: String, error: String },
+    /// For links that the system did not hand over.
+    #[route("/open")]
+    OpenLink {},
     #[route("/register")]
     Register {},
     #[route("/forgot-password")]
@@ -64,7 +73,7 @@ pub enum Route {
     PublicStart { slug: String },
     #[route("/invite/:token")]
     InvitedStart { token: String },
-    /// The interview in progress. Its token is kept by the browser tab.
+    /// The interview in progress. Its token is kept until the app closes.
     #[route("/live")]
     LiveRoom {},
     #[route("/:..path")]
@@ -89,7 +98,12 @@ impl Route {
     }
 
     pub fn login() -> Self {
-        Self::Login { error: String::new() }
+        Self::Login {}
+    }
+
+    /// Screens inside the shell, which asks for a sign-in first.
+    pub fn needs_account(&self) -> bool {
+        !self.section().is_empty() || matches!(self, Self::Join { .. })
     }
 
     /// Rooms use the whole window, without navigation around them.

@@ -1,7 +1,5 @@
 //! Candidate profiles, resumes and imports.
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use dioxus::prelude::*;
 use evalora_domain::InvitationStatus;
 use evalora_domain::api::{Candidate, CandidateInput, ImportResult, Page, ParsedResume, SessionSummary};
@@ -16,7 +14,6 @@ use crate::components::{
     Avatar, Badge, Button, Card, Confirm, Dialog, Empty, FilePicker, FilterBy, Icon, Look, Notice, PAGE,
     PageHeader, Pager, Problem, SearchBox, Shade, Shaded, TagInput, TextArea, TextInput, count, date,
 };
-use crate::js;
 use crate::route::Route;
 use crate::state::{use_action, use_app, use_fetch};
 
@@ -249,7 +246,7 @@ fn Person(candidate: Candidate, onchange: EventHandler<Candidate>, onreload: Eve
                     busy: (filing.busy)(),
                     onclick: move |_| filing.run(async move {
                         let (kind, bytes) = app.api.file(Method::GET, &format!("/candidates/{id}/resume"), Body::Empty).await?;
-                        js::tell("save", ("resume.pdf", kind, BASE64_STANDARD.encode(bytes)));
+                        app.save("resume.pdf", kind, bytes);
                         Ok(())
                     }),
                     "Resume"

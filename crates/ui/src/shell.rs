@@ -65,7 +65,7 @@ pub fn Shell() -> Element {
         return rsx! { Outlet::<Route> {} };
     }
     rsx! {
-        a { href: "#main", class: "sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-on-accent", "Skip to content" }
+        a { href: "#content", onclick: move |event| { event.prevent_default(); js::tell("focus", ["content"]); }, class: "sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-on-accent", "Skip to content" }
         div { class: "flex h-dvh",
             if drawer() {
                 div { class: "fixed inset-0 z-30 bg-black/50 md:hidden", onclick: move |_| drawer.set(false) }
@@ -80,11 +80,15 @@ pub fn Shell() -> Element {
                 header { class: "no-print flex h-14 shrink-0 items-center gap-1 border-b border-line px-3 md:px-4",
                     span { class: "md:hidden", Button { look: Look::Quiet, icon: Icon::Sidebar, label: "Open navigation", onclick: move |_| drawer.set(true) } }
                     span { class: "hidden md:inline", Button { look: Look::Quiet, icon: Icon::Sidebar, label: "Toggle navigation", onclick: move |_| wide.toggle() } }
+                    // The apps have no address bar, so also no Back button of their own.
+                    if navigator.can_go_back() {
+                        Button { look: Look::Quiet, icon: Icon::Back, label: "Back", onclick: move |_| navigator.go_back() }
+                    }
                     Breadcrumbs { section: route.section() }
                     span { class: "flex-1" }
                     Bell {}
                 }
-                main { id: "main", class: "min-h-0 flex-1 overflow-y-auto",
+                main { id: "content", tabindex: -1, class: "min-h-0 flex-1 overflow-y-auto",
                     div { class: "mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-8",
                         if !me.email_verified {
                             VerifyReminder { email: me.email.clone() }
@@ -147,6 +151,7 @@ fn Sidebar(name: String, email: String) -> Element {
                     Glyph { icon: Icon::ChevronDown, class: "rotate-180 text-soft" }
                 },
                 MenuItem { icon: Icon::User, onclick: move |_| { navigator.push(Route::Profile {}); }, "Profile settings" }
+                MenuItem { icon: Icon::Link, onclick: move |_| { navigator.push(Route::OpenLink {}); }, "Open a link" }
                 MenuItem { icon: Icon::LogOut, onclick: move |_| { spawn(app.sign_out()); }, "Sign out" }
             }
         }

@@ -118,31 +118,14 @@ fn Password(has_password: bool) -> Element {
     }
 }
 
-/// A short name for a browser or app, from its user agent.
-fn device_name(agent: &str) -> String {
-    let find = |names: &[(&str, &'static str)]| {
-        names.iter().find(|(mark, _)| agent.contains(mark)).map(|(_, name)| *name)
-    };
-    let program = find(&[
-        ("Edg/", "Edge"),
-        ("OPR/", "Opera"),
-        ("Firefox/", "Firefox"),
-        ("Chrome/", "Chrome"),
-        ("Safari/", "Safari"),
-    ]);
-    let system = find(&[
-        ("Android", "Android"),
-        ("iPhone", "iPhone"),
-        ("iPad", "iPad"),
-        ("Windows", "Windows"),
-        ("Mac OS", "macOS"),
-        ("Linux", "Linux"),
-    ]);
-    match (program, system) {
-        (Some(program), Some(system)) => format!("{program} on {system}"),
-        (Some(name), None) | (None, Some(name)) => name.to_owned(),
-        _ => "Evalora app".to_owned(),
-    }
+/// A short name for a device, from the user agent that the apps send.
+fn device_name(agent: &str) -> &'static str {
+    const NAMES: [(&str, &str); 3] = [
+        ("(windows)", "Evalora on Windows"),
+        ("(android)", "Evalora on Android"),
+        ("(ios)", "Evalora on iPhone or iPad"),
+    ];
+    NAMES.iter().find(|(mark, _)| agent.contains(mark)).map_or("Another program", |(_, name)| name)
 }
 
 #[component]
@@ -218,8 +201,8 @@ mod tests {
 
     #[test]
     fn devices_get_readable_names() {
-        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0";
-        assert_eq!(device_name(edge), "Edge on Windows");
-        assert_eq!(device_name(""), "Evalora app");
+        assert_eq!(device_name("Evalora/0.1.0 (windows)"), "Evalora on Windows");
+        assert_eq!(device_name("Evalora/0.1.0 (ios)"), "Evalora on iPhone or iPad");
+        assert_eq!(device_name(""), "Another program");
     }
 }
