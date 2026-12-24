@@ -30,8 +30,21 @@ pub enum SpeechError {
     RateLimited,
     #[error("The speech provider could not be reached.")]
     Unreachable,
-    #[error("The speech provider returned an error ({0}).")]
-    Provider(u16),
+    #[error("The speech provider returned an error ({status}).")]
+    Provider { status: u16, message: String },
+}
+
+impl SpeechError {
+    /// With the provider's own words. They can be about billing, so they are for
+    /// the people who set the provider up and not for candidates.
+    pub fn details(&self) -> String {
+        match self {
+            Self::Provider { status, message } if !message.is_empty() => {
+                format!("The speech provider returned an error ({status}): {message}")
+            }
+            _ => self.to_string(),
+        }
+    }
 }
 
 /// Encoded audio a web view can play.

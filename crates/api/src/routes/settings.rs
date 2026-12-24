@@ -142,7 +142,7 @@ async fn test_provider(
     }
     if let Some(speech) = &models.text_to_speech {
         let result = speech.synthesize("Hello.").await;
-        results.push(("Text to speech", result.map(|_| ()).map_err(|error| error.to_string())));
+        results.push(("Text to speech", result.map(|_| ()).map_err(|error| error.details())));
     }
     if let Some(speech) = &models.speech_to_text {
         // Half a second of silence. Only the connection matters here.
@@ -151,7 +151,7 @@ async fn test_provider(
             content_type: "audio/wav".into(),
         };
         let result = speech.transcribe(audio, "en").await;
-        results.push(("Speech to text", result.map(|_| ()).map_err(|error| error.to_string())));
+        results.push(("Speech to text", result.map(|_| ()).map_err(|error| error.details())));
     }
     let ok = results.iter().all(|(_, result)| result.is_ok());
     let lines = results.into_iter().map(|(name, result)| match result {

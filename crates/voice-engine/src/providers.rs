@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Response, StatusCode};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{Audio, SpeechError, SpeechToText, TextToSpeech};
 
@@ -43,13 +43,23 @@ async fn check(response: Response) -> Result<Response, SpeechError> {
     if status.is_success() {
         return Ok(response);
     }
-    let body: String = response.text().await.unwrap_or_default().chars().take(300).collect();
-    tracing::warn!(%status, body, "speech provider returned an error");
+    let message = error_message(&response.text().await.unwrap_or_default());
+    tracing::warn!(%status, message, "speech provider returned an error");
     Err(match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SpeechError::Unauthorized,
         StatusCode::TOO_MANY_REQUESTS => SpeechError::RateLimited,
-        _ => SpeechError::Provider(status.as_u16()),
+        _ => SpeechError::Provider { status: status.as_u16(), message },
     })
+}
+
+fn error_message(body: &str) -> String {
+    let json: Option<Value> = serde_json::from_str(body).ok();
+    let message = json
+        .as_ref()
+        .and_then(|v| v.pointer("/error/message").or_else(|| v.get("error")).or_else(|| v.get("message")))
+        .and_then(Value::as_str)
+        .unwrap_or(body);
+    message.trim().chars().take(300).collect()
 }
 
 pub struct OpenAiSpeechToText(pub SpeechEndpoint);
@@ -96,5 +106,22 @@ impl TextToSpeech for OpenAiTextToSpeech {
         let response = self.endpoint.post("/audio/speech").json(&body).send().await.map_err(unreachable)?;
         let bytes = check(response).await?.bytes().await.map_err(unreachable)?;
         Ok(Audio { bytes, content_type: "audio/mpeg".into() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_details_repeat_what_the_provider_said() {
+        let body = r#"{"error":{"message":"This request requires at least $0.50 in balance","code":402}}"#;
+        let error = SpeechError::Provider { status: 402, message: error_message(body) };
+        assert_eq!(error.to_string(), "The speech provider returned an error (402).");
+        assert_eq!(
+            error.details(),
+            "The speech provider returned an error (402): This request requires at least $0.50 in balance"
+        );
+        assert_eq!(error_message("Bad gateway\n"), "Bad gateway");
     }
 }
