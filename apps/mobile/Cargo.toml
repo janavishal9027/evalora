@@ -1,6 +1,6 @@
 [package]
 name = "evalora-mobile"
-description = "Evalora mobile client"
+description = "Evalora for Android and iOS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
