@@ -41,3 +41,4 @@ async-trait.workspace = true
 chromiumoxide = "0.9"
 sqlx.workspace = true
 tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true

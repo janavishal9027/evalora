@@ -142,6 +142,8 @@ impl App {
 
     /// `adjust` receives the configuration and the address the server will have.
     pub async fn start_with(pool: PgPool, adjust: impl FnOnce(&mut Config, &str)) -> Self {
+        // A failed test then shows what went wrong in the server.
+        let _ = tracing_subscriber::fmt().with_env_filter("error").with_test_writer().try_init();
         let prompts = Arc::<Mutex<Vec<Value>>>::default();
         let provider = Router::new()
             .route("/v1/chat/completions", post(chat))

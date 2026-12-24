@@ -907,6 +907,9 @@ async fn an_interview_with_anti_cheating(pool: PgPool) {
     };
     assert_eq!(candidate.js(&paste("An answer from elsewhere")).await, json!(false));
     candidate.see("Pasting from outside the interview is blocked.").await;
+    let covered = "(() => { const [a, b] = [document.querySelector('[role=status][aria-live=polite]'), __find('button', 'Send')]
+            .map((e) => e.getBoundingClientRect()); return a.bottom > b.top && a.right > b.left; })()";
+    assert_eq!(candidate.js(covered).await, json!(false), "the notice covers the button");
     candidate.fill("Your message", "My own words").await;
     candidate
         .js("document.activeElement.select(); document.activeElement.dispatchEvent(new ClipboardEvent('copy', { bubbles: true })); null")
